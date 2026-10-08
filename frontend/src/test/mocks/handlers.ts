@@ -551,8 +551,19 @@ export const handlers = [
     )
   }),
 
+  // GET /v1/refunds/export/jobs/:jobId/download
+  http.get('*/v1/refunds/export/jobs/:jobId/download', () => {
+    return new HttpResponse('refund_id,order_id,status\nREF-1,ORD-1,pending\n', {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv',
+      },
+    })
+  }),
+
   // GET /v1/refunds/export/schedules
   http.get('*/v1/refunds/export/schedules', () => {
+
     return HttpResponse.json(mockSchedules, { status: 200 })
   }),
 

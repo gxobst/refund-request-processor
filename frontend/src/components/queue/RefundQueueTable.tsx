@@ -11,11 +11,17 @@ import {
 } from 'lucide-react'
 import { listRefunds, createBulkExportJob, pollBulkExportJob } from '@/services/refundService'
 import {
+  resolveDownloadUrl,
+  validateDownloadUrl,
+  triggerFileDownload,
+} from '@/services/exportService'
+import {
   serializeToCsv,
   serializeToJson,
   generateExportFilename,
   downloadExportFile,
 } from '@/utils/exportUtils'
+
 import { DecisionBadge } from '@/components/badges/DecisionBadge'
 import { StatusBadge } from '@/components/badges/StatusBadge'
 import { ExportCustomizationModal } from '@/components/modals/ExportCustomizationModal'
@@ -270,21 +276,28 @@ export function RefundQueueTable({
 
       // Poll until completed or failed
       const completedJob = await pollBulkExportJob(job.job_id, 300, 40)
+      if (!completedJob.download_url) {
+        throw new Error('Export job completed but no download URL was provided.')
+      }
+
+      // Resolve download URL (handles relative backend path or absolute external S3 presigned URL)
+      const resolvedUrl = resolveDownloadUrl(completedJob.download_url)
+
+      // Validate download response before triggering browser download (ensures non-error and not text/html)
+      await validateDownloadUrl(resolvedUrl)
+
+      // Generate filename matching export format (.csv or .json)
+      const statusParam = activeTab === 'all' ? 'all' : (currentTabConfig.statusFilter || activeTab)
+      const filename = generateExportFilename(format, statusParam)
+
+      // Programmatically trigger browser download
+      triggerFileDownload(resolvedUrl, filename)
+
       setBulkExportState({
         status: 'completed',
         jobId: completedJob.job_id,
-        downloadUrl: completedJob.download_url,
+        downloadUrl: resolvedUrl,
       })
-
-      // Automatically trigger browser download
-      if (completedJob.download_url) {
-        const link = document.createElement('a')
-        link.href = completedJob.download_url
-        link.setAttribute('download', '')
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Bulk export failed.'
       setBulkExportState({ status: 'failed', error: message })
@@ -472,6 +485,19 @@ export function RefundQueueTable({
                 >
                   Bulk Export (Async)
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-bulk-export-json-button"
+                  onClick={() => {
+                    setIsExportOpen(false)
+                    handleBulkExport('json')
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors flex items-center"
+                >
+                  Bulk Export as JSON (Async)
+                </button>
+
                 <button
                   type="button"
                   role="menuitem"

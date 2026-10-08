@@ -321,3 +321,6 @@ export const apiClient = {
 
   request,
 }
+
+export { resolveDownloadUrl } from './exportService'
+

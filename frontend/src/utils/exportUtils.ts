@@ -213,3 +213,6 @@ export function downloadExportFile(content: string, filename: string, mimeType: 
     URL.revokeObjectURL(url)
   }
 }
+
+export { resolveDownloadUrl } from '../services/exportService'
+
