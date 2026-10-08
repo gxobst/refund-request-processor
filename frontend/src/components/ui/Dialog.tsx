@@ -26,10 +26,16 @@ export function Dialog({
 }: DialogProps) {
   const dialogRef = React.useRef<HTMLDivElement>(null)
   const previousActiveElement = React.useRef<HTMLElement | null>(null)
+  const onCloseRef = React.useRef(onClose)
+  onCloseRef.current = onClose
+  const hasInitialFocusRef = React.useRef(false)
 
-  // Handle Escape key and focus trapping
+  // Handle Escape key, focus trapping, and initial focus
   React.useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen) {
+      hasInitialFocusRef.current = false
+      return
+    }
 
     // Save previous active element to restore upon closing
     previousActiveElement.current = document.activeElement as HTMLElement
@@ -50,18 +56,21 @@ export function Dialog({
       return elements
     }
 
-    // Set initial focus
-    const focusable = getFocusableElements()
-    if (focusable.length > 0) {
-      focusable[0].focus()
-    } else if (dialogRef.current) {
-      dialogRef.current.focus()
+    // Set initial focus only once when dialog transitions to open
+    if (!hasInitialFocusRef.current) {
+      const focusable = getFocusableElements()
+      if (focusable.length > 0) {
+        focusable[0].focus()
+      } else if (dialogRef.current) {
+        dialogRef.current.focus()
+      }
+      hasInitialFocusRef.current = true
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation()
-        onClose()
+        onCloseRef.current()
         return
       }
 
@@ -92,13 +101,14 @@ export function Dialog({
     document.addEventListener('keydown', handleKeyDown)
 
     return () => {
+      hasInitialFocusRef.current = false
       document.body.style.overflow = originalOverflow
       document.removeEventListener('keydown', handleKeyDown)
       if (previousActiveElement.current?.focus) {
         previousActiveElement.current.focus()
       }
     }
-  }, [isOpen, onClose])
+  }, [isOpen])
 
   if (!isOpen) return null
 
@@ -111,7 +121,7 @@ export function Dialog({
       <div
         data-testid="dialog-backdrop"
         aria-hidden="true"
-        onClick={onClose}
+        onClick={() => onCloseRef.current()}
         className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm transition-opacity"
       />
 
@@ -133,7 +143,7 @@ export function Dialog({
         {showCloseButton && (
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => onCloseRef.current()}
             aria-label="Close"
             className="absolute right-4 top-4 rounded-sm text-slate-400 opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2"
           >

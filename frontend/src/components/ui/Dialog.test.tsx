@@ -1,5 +1,7 @@
+import * as React from 'react'
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   Dialog,
   DialogHeader,
@@ -83,6 +85,28 @@ describe('Dialog component', () => {
     expect(handleClose).toHaveBeenCalledTimes(1)
   })
 
+  it('stops event propagation when Escape key is pressed', () => {
+    const handleClose = vi.fn()
+    render(
+      <Dialog isOpen={true} onClose={handleClose}>
+        <div>Dialog Content</div>
+      </Dialog>
+    )
+
+    const escapeEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    const stopPropagationSpy = vi.spyOn(escapeEvent, 'stopPropagation')
+
+    document.dispatchEvent(escapeEvent)
+
+    expect(handleClose).toHaveBeenCalledTimes(1)
+    expect(stopPropagationSpy).toHaveBeenCalled()
+  })
+
   it('traps focus inside the dialog when tabbing', () => {
     render(
       <Dialog isOpen={true} onClose={vi.fn()}>
@@ -109,5 +133,171 @@ describe('Dialog component', () => {
     closeButton.focus()
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(secondBtn)
+  })
+
+  it('prevents default Tab when there are no focusable elements in dialog', () => {
+    render(
+      <Dialog isOpen={true} onClose={vi.fn()} showCloseButton={false}>
+        <div>Non-focusable static content</div>
+      </Dialog>
+    )
+
+    const tabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    const preventDefaultSpy = vi.spyOn(tabEvent, 'preventDefault')
+
+    document.dispatchEvent(tabEvent)
+
+    expect(preventDefaultSpy).toHaveBeenCalled()
+  })
+
+  it('sets initial focus to the first focusable child when showCloseButton is false', () => {
+    render(
+      <Dialog isOpen={true} onClose={vi.fn()} showCloseButton={false}>
+        <input data-testid="first-input" />
+        <button>Submit</button>
+      </Dialog>
+    )
+
+    expect(document.activeElement).toBe(screen.getByTestId('first-input'))
+  })
+
+  it('sets initial focus to the dialog container if no focusable elements are present', () => {
+    render(
+      <Dialog isOpen={true} onClose={vi.fn()} showCloseButton={false}>
+        <p>No interactive controls</p>
+      </Dialog>
+    )
+
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+
+  it('maintains focus and cursor during sequential typing in an input inside Dialog', async () => {
+    const user = userEvent.setup()
+
+    function StatefulInputModal() {
+      const [value, setValue] = React.useState('')
+      // Pass a non-memoized inline callback on each render to simulate real-world parent components
+      return (
+        <Dialog isOpen={true} onClose={() => {}}>
+          <input
+            data-testid="test-input"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        </Dialog>
+      )
+    }
+
+    render(<StatefulInputModal />)
+    const input = screen.getByTestId('test-input') as HTMLInputElement
+
+    await user.click(input)
+    expect(input).toHaveFocus()
+
+    for (const char of 'ORD-9876') {
+      await act(async () => {
+        await user.type(input, char)
+      })
+      expect(input).toHaveFocus()
+    }
+
+    expect(input.value).toBe('ORD-9876')
+    expect(input.selectionStart).toBe(8)
+    expect(input.selectionEnd).toBe(8)
+  })
+
+  it('maintains focus during sequential typing in a textarea inside Dialog', async () => {
+    const user = userEvent.setup()
+
+    function StatefulTextareaModal() {
+      const [value, setValue] = React.useState('')
+      return (
+        <Dialog isOpen={true} onClose={() => {}}>
+          <textarea
+            data-testid="test-textarea"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        </Dialog>
+      )
+    }
+
+    render(<StatefulTextareaModal />)
+    const textarea = screen.getByTestId('test-textarea') as HTMLTextAreaElement
+
+    await user.click(textarea)
+    expect(textarea).toHaveFocus()
+
+    for (const char of 'Text typing') {
+      await act(async () => {
+        await user.type(textarea, char)
+      })
+      expect(textarea).toHaveFocus()
+    }
+
+    expect(textarea.value).toBe('Text typing')
+  })
+
+  it('preserves focus on the active input when Dialog re-renders with updated onClose callback or props', () => {
+    const handleClose1 = vi.fn()
+    const handleClose2 = vi.fn()
+
+    const { rerender } = render(
+      <Dialog isOpen={true} onClose={handleClose1} className="theme-1">
+        <input data-testid="active-input" />
+        <button>Submit</button>
+      </Dialog>
+    )
+
+    const input = screen.getByTestId('active-input')
+    input.focus()
+    expect(document.activeElement).toBe(input)
+
+    // Re-render with brand new onClose reference and modified props
+    rerender(
+      <Dialog isOpen={true} onClose={handleClose2} className="theme-2">
+        <input data-testid="active-input" />
+        <button>Submit</button>
+      </Dialog>
+    )
+
+    // Focus must remain on the active input, not stolen back to the close button
+    expect(document.activeElement).toBe(input)
+
+    // Escape key triggers the latest onClose callback
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    expect(handleClose2).toHaveBeenCalledTimes(1)
+    expect(handleClose1).not.toHaveBeenCalled()
+  })
+
+  it('restores focus to previously active element when dialog closes', () => {
+    const trigger = document.createElement('button')
+    trigger.setAttribute('data-testid', 'trigger-btn')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    expect(document.activeElement).toBe(trigger)
+
+    const { rerender } = render(
+      <Dialog isOpen={true} onClose={vi.fn()}>
+        <input data-testid="dialog-input" />
+      </Dialog>
+    )
+
+    // While dialog is open, trigger element is no longer active
+    expect(document.activeElement).not.toBe(trigger)
+
+    // When dialog closes, trigger element focus should be restored
+    rerender(
+      <Dialog isOpen={false} onClose={vi.fn()}>
+        <input data-testid="dialog-input" />
+      </Dialog>
+    )
+
+    expect(document.activeElement).toBe(trigger)
+    document.body.removeChild(trigger)
   })
 })
