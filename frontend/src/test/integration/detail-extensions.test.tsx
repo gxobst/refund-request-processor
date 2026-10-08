@@ -45,8 +45,9 @@ describe('Detail Drawer Extensions Integration Tests', () => {
 
     // 2. Clarification History verification
     await waitFor(() => {
+      const timeline = screen.getByTestId('clarification-timeline-container')
       expect(
-        screen.getByText(/Please upload a photo of the exterior shipping box and packing slip\./i)
+        within(timeline).getByText(/Please upload a photo of the exterior shipping box and packing slip\./i)
       ).toBeInTheDocument()
       expect(screen.getByText(/Awaiting customer response/i)).toBeInTheDocument()
     })

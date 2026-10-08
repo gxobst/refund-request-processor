@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RefundDetailDrawer } from './RefundDetailDrawer'
 import * as refundService from '@/services/refundService'
@@ -74,6 +74,11 @@ const mockOverriddenRecord: RefundRecord = {
 describe('RefundDetailDrawer component', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.useRealTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('does not render content when isOpen is false', () => {
@@ -316,5 +321,160 @@ describe('RefundDetailDrawer component', () => {
     const clarifyBtn = screen.getByTestId('drawer-clarify-button')
     fireEvent.click(clarifyBtn)
     expect(handleClarify).toHaveBeenCalledWith('ref-clarify-77')
+  })
+
+  it('displays clarification prompt when clarification_prompt is populated and clarification_email_text is null', async () => {
+    const mockClarificationRecord = {
+      ...mockDetailRecord,
+      refundId: 'ref-clarify-prompt-1',
+      status: 'awaiting_clarification',
+      clarification_prompt: 'Please provide clear photos of the shipping packaging and damage.',
+      clarification_email_text: null,
+      clarificationEmailText: null,
+    } as unknown as RefundRecord
+
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockClarificationRecord)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-clarify-prompt-1" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('email-draft-container')).toHaveTextContent(
+        'Please provide clear photos of the shipping packaging and damage.'
+      )
+    })
+    expect(screen.getByTestId('email-draft-preview')).toHaveTextContent(
+      'Please provide clear photos of the shipping packaging and damage.'
+    )
+  })
+
+  it('automatically defaults the active email tab to clarification when status is awaiting_clarification', async () => {
+    const mockAwaitingRecord = {
+      ...mockDetailRecord,
+      refundId: 'ref-clarify-tab-1',
+      status: 'awaiting_clarification',
+      clarificationPrompt: 'Please upload additional evidence regarding the defect.',
+      approvalEmailText: 'Approval text should not be initially shown',
+    } as unknown as RefundRecord
+
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockAwaitingRecord)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-clarify-tab-1" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /clarification draft/i })).toHaveClass(
+        'bg-white'
+      )
+    })
+
+    expect(screen.getByTestId('email-draft-container')).toHaveTextContent(
+      'Please upload additional evidence regarding the defect.'
+    )
+    expect(
+      screen.queryByText('Approval text should not be initially shown')
+    ).not.toBeInTheDocument()
+  })
+
+  it('defaults active email tab to approval for statuses other than awaiting_clarification', async () => {
+    const mockPendingRecord = {
+      ...mockDetailRecord,
+      refundId: 'ref-pending-tab-1',
+      status: 'pending',
+      approvalEmailText: 'Approval draft for pending record.',
+      clarificationPrompt: 'Some clarification prompt.',
+    } as unknown as RefundRecord
+
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockPendingRecord)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-pending-tab-1" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /approval draft/i })).toHaveClass('bg-white')
+    })
+
+    expect(screen.getByTestId('email-draft-container')).toHaveTextContent(
+      'Approval draft for pending record.'
+    )
+  })
+
+  it('copies active draft text to clipboard and displays visual confirmation', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: writeTextMock,
+      },
+    })
+
+    const mockRecordWithDraft = {
+      ...mockDetailRecord,
+      refundId: 'ref-copy-test-1',
+      status: 'completed',
+      approvalEmailText: 'Dear Customer, your refund of $85.50 has been approved.',
+    } as unknown as RefundRecord
+
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockRecordWithDraft)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-copy-test-1" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('copy-email-draft-button')).toBeInTheDocument()
+    })
+
+    const copyBtn = screen.getByTestId('copy-email-draft-button')
+    expect(copyBtn).toHaveTextContent('Copy Draft')
+
+    vi.useFakeTimers()
+
+    await act(async () => {
+      fireEvent.click(copyBtn)
+    })
+
+    expect(writeTextMock).toHaveBeenCalledWith(
+      'Dear Customer, your refund of $85.50 has been approved.'
+    )
+    expect(screen.getByTestId('copy-email-draft-button')).toHaveTextContent('Copied!')
+
+    // Fast-forward timer to verify confirmation reverts after 2000ms
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+
+    expect(screen.getByTestId('copy-email-draft-button')).toHaveTextContent('Copy Draft')
+
+    vi.useRealTimers()
+  })
+
+  it('omits copy draft button when active email tab has no draft content', async () => {
+    const mockEmptyDraftRecord = {
+      ...mockDetailRecord,
+      refundId: 'ref-empty-draft-1',
+      status: 'completed',
+      approvalEmailText: null,
+      denialEmailText: null,
+      clarificationEmailText: null,
+      clarificationPrompt: null,
+    } as unknown as RefundRecord
+
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockEmptyDraftRecord)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-empty-draft-1" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('email-draft-container')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByTestId('copy-email-draft-button')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/no email generated for this workflow state/i)
+    ).toBeInTheDocument()
   })
 })

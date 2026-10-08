@@ -12,6 +12,8 @@ import {
   AlertTriangle,
   HelpCircle,
   Lock,
+  Copy,
+  Check,
 } from 'lucide-react'
 import { useUserRole } from '@/context/RoleContext'
 import { getRefundById } from '@/services/refundService'
@@ -76,8 +78,6 @@ export function RefundDetailDrawer({
   onTriggerClarify,
   children,
 }: RefundDetailDrawerProps) {
-  const [activeEmailTab, setActiveEmailTab] = React.useState<EmailTabType>('approval')
-  const [isInternalClarifyOpen, setIsInternalClarifyOpen] = React.useState(false)
   const { role } = useUserRole()
 
   const {
@@ -142,11 +142,72 @@ export function RefundDetailDrawer({
 
   // Email draft fields
   const approvalEmailText =
-    refund?.approvalEmailText || (rec.approval_email_text as string) || null
+    refund?.approvalEmailText ||
+    (rec.approval_email_text as string) ||
+    (rec.approvalEmailText as string) ||
+    null
   const denialEmailText =
-    refund?.denialEmailText || (rec.denial_email_text as string) || null
-  const clarificationEmailText =
-    refund?.clarificationEmailText || (rec.clarification_email_text as string) || null
+    refund?.denialEmailText ||
+    (rec.denial_email_text as string) ||
+    (rec.denialEmailText as string) ||
+    null
+  const clarificationDraftText =
+    refund?.clarificationEmailText ||
+    (rec.clarification_email_text as string) ||
+    (rec.clarificationEmailText as string) ||
+    refund?.clarificationPrompt ||
+    (rec.clarification_prompt as string) ||
+    (rec.clarificationPrompt as string) ||
+    null
+
+  const [activeEmailTab, setActiveEmailTab] = React.useState<EmailTabType>(() =>
+    status === 'awaiting_clarification' ? 'clarification' : 'approval'
+  )
+  const [isCopied, setIsCopied] = React.useState(false)
+  const copyTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [isInternalClarifyOpen, setIsInternalClarifyOpen] = React.useState(false)
+
+  const prevRefundIdRef = React.useRef<string | null>(null)
+  const prevStatusRef = React.useRef<string | null>(null)
+  const prevIsOpenRef = React.useRef<boolean>(false)
+
+  React.useEffect(() => {
+    if (!isOpen) {
+      prevIsOpenRef.current = false
+      return
+    }
+
+    const justOpened = !prevIsOpenRef.current && isOpen
+    const refundChanged = effectiveRefundId !== prevRefundIdRef.current
+    const statusChanged = status !== prevStatusRef.current
+
+    if (justOpened || refundChanged || statusChanged) {
+      if (status === 'awaiting_clarification') {
+        setActiveEmailTab('clarification')
+      } else {
+        setActiveEmailTab('approval')
+      }
+    }
+
+    prevIsOpenRef.current = isOpen
+    prevRefundIdRef.current = effectiveRefundId
+    prevStatusRef.current = status
+  }, [isOpen, effectiveRefundId, status])
+
+  React.useEffect(() => {
+    setIsCopied(false)
+    if (copyTimeoutRef.current) {
+      clearTimeout(copyTimeoutRef.current)
+    }
+  }, [activeEmailTab, effectiveRefundId])
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current)
+      }
+    }
+  }, [])
 
   // Dynamic state for action triggers
   const isEscalatedOrAmbiguous =
@@ -177,11 +238,33 @@ export function RefundDetailDrawer({
       case 'denial':
         return denialEmailText
       case 'clarification':
-        return clarificationEmailText
+        return clarificationDraftText
       default:
         return null
     }
-  }, [activeEmailTab, approvalEmailText, denialEmailText, clarificationEmailText])
+  }, [activeEmailTab, approvalEmailText, denialEmailText, clarificationDraftText])
+
+  const handleCopyDraft = async () => {
+    if (!currentEmailContent) return
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        await navigator.clipboard.writeText(currentEmailContent)
+      }
+      setIsCopied(true)
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current)
+      }
+      copyTimeoutRef.current = setTimeout(() => {
+        setIsCopied(false)
+      }, 2000)
+    } catch (err) {
+      console.error('Failed to copy email draft:', err)
+    }
+  }
 
   const handleClarifyClick = () => {
     if (onTriggerClarify) {
@@ -469,6 +552,28 @@ export function RefundDetailDrawer({
                   <Mail className="h-4 w-4 text-slate-600" />
                   <span>Customer Email Drafts</span>
                 </div>
+                {Boolean(currentEmailContent) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="copy-email-draft-button"
+                    onClick={handleCopyDraft}
+                    className="h-7 px-2 text-xs text-slate-600 hover:text-slate-900 border-slate-200 flex items-center space-x-1"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        <span className="text-emerald-700 font-medium">Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Copy Draft</span>
+                      </>
+                    )}
+                  </Button>
+                )}
               </div>
 
               {/* Segmented Tab Controls */}
@@ -517,11 +622,17 @@ export function RefundDetailDrawer({
                 className="rounded-md border border-slate-200 bg-slate-50 p-3 min-h-[90px]"
               >
                 {currentEmailContent ? (
-                  <p className="font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  <p
+                    data-testid="email-draft-preview"
+                    className="font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed"
+                  >
                     {currentEmailContent}
                   </p>
                 ) : (
-                  <p className="text-xs text-slate-400 italic">
+                  <p
+                    data-testid="email-draft-preview"
+                    className="text-xs text-slate-400 italic"
+                  >
                     No email generated for this workflow state
                   </p>
                 )}
