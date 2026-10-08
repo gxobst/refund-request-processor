@@ -26,6 +26,7 @@ interface NormalizedToolCall {
   rawOutput: Record<string, unknown>
   durationSeconds?: number | null
   timestamp: string
+  errorMessage?: string | null
 }
 
 export function formatDuration(seconds?: number | null): string | null {
@@ -55,25 +56,87 @@ function formatTimestamp(timestamp?: string | null): string {
 }
 
 function normalizeToolCall(item: ToolCallAudit): NormalizedToolCall {
-  const rec = item as Record<string, unknown>
-  const toolName = (rec.toolName as string) || (rec.tool_name as string) || 'unknown_tool'
+  const rec = (item || {}) as Record<string, unknown>
+
+  // 1. Tool name: checking item.toolName and tool_name, falling back to 'unknown_tool'
+  const toolName =
+    (item?.toolName as string) ||
+    (item?.tool_name as string) ||
+    (rec.toolName as string) ||
+    (rec.tool_name as string) ||
+    'unknown_tool'
+
+  // 2. Input args: checking item.inputArgs, input_args, and tool_input, falling back to {}
   const inputArgs =
+    (item?.inputArgs as Record<string, unknown>) ||
+    (item?.input_args as Record<string, unknown>) ||
+    (item?.tool_input as Record<string, unknown>) ||
     (rec.inputArgs as Record<string, unknown>) ||
     (rec.input_args as Record<string, unknown>) ||
     (rec.tool_input as Record<string, unknown>) ||
     {}
-  const rawOutput =
+
+  // 3. Error message: checking errorMessage, error_message
+  const errorMessage =
+    (item?.errorMessage as string) ||
+    (item?.error_message as string) ||
+    (rec.errorMessage as string) ||
+    (rec.error_message as string) ||
+    null
+
+  // 4. Raw output: checking item.rawOutput, raw_output, outputData, output_data, and tool_output,
+  // or synthesizes { error: errorMessage } if errorMessage or error_message is present
+  let rawOutput =
+    (item?.rawOutput as Record<string, unknown>) ||
+    (item?.raw_output as Record<string, unknown>) ||
+    (item?.outputData as Record<string, unknown>) ||
+    (item?.output_data as Record<string, unknown>) ||
+    (item?.tool_output as Record<string, unknown>) ||
     (rec.rawOutput as Record<string, unknown>) ||
     (rec.raw_output as Record<string, unknown>) ||
-    (rec.tool_output as Record<string, unknown>) ||
-    {}
-  const durationSeconds =
-    typeof rec.durationSeconds === 'number'
-      ? rec.durationSeconds
-      : typeof rec.duration_seconds === 'number'
-      ? rec.duration_seconds
-      : null
-  const timestamp = (rec.timestamp as string) || ''
+    (rec.outputData as Record<string, unknown>) ||
+    (rec.output_data as Record<string, unknown>) ||
+    (rec.tool_output as Record<string, unknown>)
+
+  if (!rawOutput || (typeof rawOutput === 'object' && Object.keys(rawOutput).length === 0)) {
+    if (errorMessage) {
+      rawOutput = { error: errorMessage }
+    } else {
+      rawOutput = rawOutput || {}
+    }
+  } else if (errorMessage && typeof rawOutput === 'object' && !('error' in rawOutput)) {
+    rawOutput = { ...rawOutput, error: errorMessage }
+  }
+
+  // 5. Duration: checking item.durationSeconds, duration_seconds, or converting executionTimeMs / 1000 or execution_time_ms / 1000
+  let durationSeconds: number | null = null
+  if (typeof item?.durationSeconds === 'number') {
+    durationSeconds = item.durationSeconds
+  } else if (typeof item?.duration_seconds === 'number') {
+    durationSeconds = item.duration_seconds
+  } else if (typeof item?.executionTimeMs === 'number') {
+    durationSeconds = item.executionTimeMs / 1000
+  } else if (typeof item?.execution_time_ms === 'number') {
+    durationSeconds = item.execution_time_ms / 1000
+  } else if (typeof rec.durationSeconds === 'number') {
+    durationSeconds = rec.durationSeconds as number
+  } else if (typeof rec.duration_seconds === 'number') {
+    durationSeconds = rec.duration_seconds as number
+  } else if (typeof rec.executionTimeMs === 'number') {
+    durationSeconds = (rec.executionTimeMs as number) / 1000
+  } else if (typeof rec.execution_time_ms === 'number') {
+    durationSeconds = (rec.execution_time_ms as number) / 1000
+  }
+
+  // 6. Timestamp: checking item.timestamp, executedAt, and executed_at
+  const timestamp =
+    (item?.timestamp as string) ||
+    (item?.executedAt as string) ||
+    (item?.executed_at as string) ||
+    (rec.timestamp as string) ||
+    (rec.executedAt as string) ||
+    (rec.executed_at as string) ||
+    ''
 
   return {
     toolName,
@@ -81,12 +144,16 @@ function normalizeToolCall(item: ToolCallAudit): NormalizedToolCall {
     rawOutput,
     durationSeconds,
     timestamp,
+    errorMessage,
   }
 }
 
-function hasOutputError(rawOutput: Record<string, unknown>): boolean {
+export function hasOutputError(rawOutput: Record<string, unknown>, errorMessage?: string | null): boolean {
+  if (errorMessage && typeof errorMessage === 'string' && errorMessage.trim().length > 0) return true
   if (!rawOutput || typeof rawOutput !== 'object') return false
   if ('error' in rawOutput && Boolean(rawOutput.error)) return true
+  if ('error_message' in rawOutput && Boolean(rawOutput.error_message)) return true
+  if ('errorMessage' in rawOutput && Boolean(rawOutput.errorMessage)) return true
   if (rawOutput.status === 'error' || rawOutput.status === 'failed') return true
   return false
 }
@@ -170,7 +237,7 @@ function ToolCard({ tool }: { tool: NormalizedToolCall }) {
 
   const isCarrier = tool.toolName === 'query_carrier_tracking'
   const isPayment = tool.toolName === 'query_payment_transaction'
-  const isError = hasOutputError(tool.rawOutput)
+  const isError = hasOutputError(tool.rawOutput, tool.errorMessage)
   const durationText = formatDuration(tool.durationSeconds)
 
   return (

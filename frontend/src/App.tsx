@@ -164,8 +164,12 @@ function AppContent() {
           onTriggerClarify={handleTriggerClarify}
         >
           <EvidenceGallery evidence={selectedRefund?.evidence} />
-          <ClarificationHistoryViewer history={selectedRefund?.clarificationHistory} />
-          <ToolExecutionAuditViewer toolCalls={selectedRefund?.toolCalls} />
+          <ClarificationHistoryViewer
+            history={selectedRefund?.clarificationHistory || (selectedRefund as any)?.clarification_history || []}
+          />
+          <ToolExecutionAuditViewer
+            toolCalls={selectedRefund?.toolCalls || (selectedRefund as any)?.tool_calls || []}
+          />
         </RefundDetailDrawer>
 
         {/* Modals */}

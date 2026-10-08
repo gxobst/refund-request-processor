@@ -42,17 +42,83 @@ function formatTimestamp(timestamp?: string | null): string {
 }
 
 function normalizeTurn(turn: ClarificationTurn, index: number): NormalizedTurn {
-  const rec = turn as Record<string, unknown>
-  const cycle = typeof turn.cycle === 'number' ? turn.cycle : index + 1
-  const prompt = turn.prompt ?? (rec.prompt as string) ?? null
-  const response = turn.response ?? (rec.response as string) ?? null
-  const timestamp = turn.timestamp ?? (rec.timestamp as string) ?? ''
+  const rec = (turn || {}) as Record<string, unknown>
 
+  // 1. Cycle number: check turn.cycle, turnNumber, turn_number, fallback to 1-based index
+  const rawCycle =
+    turn?.cycle ??
+    turn?.turnNumber ??
+    turn?.turn_number ??
+    rec.cycle ??
+    rec.turnNumber ??
+    rec.turn_number
+  const cycle =
+    typeof rawCycle === 'number' && !isNaN(rawCycle)
+      ? rawCycle
+      : typeof rawCycle === 'string' && !isNaN(Number(rawCycle))
+      ? Number(rawCycle)
+      : index + 1
+
+  // 2. Prompt: check turn.prompt, questionPrompt, question_prompt
+  const prompt =
+    (turn?.prompt ??
+      turn?.questionPrompt ??
+      turn?.question_prompt ??
+      (rec.prompt as string) ??
+      (rec.questionPrompt as string) ??
+      (rec.question_prompt as string) ??
+      null) as string | null
+
+  // 3. Customer response: check turn.response, responseEvidence, response_evidence
+  let response: string | null = null
+  if (typeof turn?.response === 'string') {
+    response = turn.response
+  } else if (typeof rec.response === 'string') {
+    response = rec.response as string
+  } else if (typeof turn?.responseEvidence === 'string') {
+    response = turn.responseEvidence
+  } else if (typeof turn?.response_evidence === 'string') {
+    response = turn.response_evidence
+  } else if (typeof rec.response_evidence === 'string') {
+    response = rec.response_evidence as string
+  }
+
+  // 4. Timestamp: check turn.timestamp, respondedAt, responded_at
+  const timestamp =
+    (turn?.timestamp ??
+      turn?.respondedAt ??
+      turn?.responded_at ??
+      (rec.timestamp as string) ??
+      (rec.respondedAt as string) ??
+      (rec.responded_at as string) ??
+      '') as string
+
+  // 5. Evidence IDs: check turn.evidenceIds, evidence_ids, responseEvidence, response_evidence
   let evidenceIds: string[] = []
-  if (Array.isArray(turn.evidenceIds)) {
+  if (Array.isArray(turn?.evidenceIds)) {
     evidenceIds = turn.evidenceIds
+  } else if (Array.isArray(turn?.evidence_ids)) {
+    evidenceIds = turn.evidence_ids
   } else if (Array.isArray(rec.evidence_ids)) {
     evidenceIds = rec.evidence_ids as string[]
+  } else if (Array.isArray(turn?.responseEvidence)) {
+    evidenceIds = turn.responseEvidence as string[]
+  } else if (Array.isArray(turn?.response_evidence)) {
+    evidenceIds = turn.response_evidence as string[]
+  } else if (Array.isArray(rec.response_evidence)) {
+    evidenceIds = rec.response_evidence as string[]
+  } else if (typeof turn?.evidenceIds === 'string') {
+    evidenceIds = [turn.evidenceIds]
+  } else if (
+    typeof turn?.responseEvidence === 'string' &&
+    (turn.responseEvidence.startsWith('evi_') || /\.(jpe?g|png|webp|gif|pdf)$/i.test(turn.responseEvidence))
+  ) {
+    evidenceIds = [turn.responseEvidence]
+  } else if (
+    typeof turn?.response_evidence === 'string' &&
+    (turn.response_evidence.startsWith('evi_') || /\.(jpe?g|png|webp|gif|pdf)$/i.test(turn.response_evidence))
+  ) {
+    evidenceIds = [turn.response_evidence]
   }
 
   return {

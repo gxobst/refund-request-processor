@@ -156,6 +156,51 @@ describe('ToolExecutionAuditViewer component', () => {
     expect(screen.getByText(/TRK-SNAKE-1/i)).toBeInTheDocument()
   })
 
+  it('normalizes payloads using snake_case properties (tool_name, executed_at, execution_time_ms, output_data, error_message)', () => {
+    const snakeCaseCalls: ToolCallAudit[] = [
+      {
+        tool_name: 'query_payment_transaction',
+        tool_input: { charge_id: 'ch_snake_123' },
+        output_data: { status: 'succeeded', amount: 9900 },
+        execution_time_ms: 1800,
+        executed_at: '2026-09-28T14:45:00Z',
+      },
+      {
+        tool_name: 'query_carrier_tracking',
+        input_args: { tracking_number: 'TRK-ERR-789' },
+        execution_time_ms: 450,
+        executed_at: '2026-09-28T14:46:00Z',
+        error_message: 'Carrier tracking service timeout',
+      },
+    ]
+
+    render(<ToolExecutionAuditViewer toolCalls={snakeCaseCalls} />)
+
+    const cards = screen.getAllByTestId('tool-call-card')
+    expect(cards.length).toBe(2)
+
+    // Tool badges
+    expect(screen.getByTestId('tool-badge-payment')).toBeInTheDocument()
+    expect(screen.getByTestId('tool-badge-carrier')).toBeInTheDocument()
+
+    // Converted duration badges (ms / s)
+    expect(screen.getByText('1.80s')).toBeInTheDocument()
+    expect(screen.getByText('450ms')).toBeInTheDocument()
+
+    // Timestamps
+    const timestamps = screen.getAllByTestId('tool-timestamp')
+    expect(timestamps.length).toBe(2)
+
+    // Error badge on second card
+    const errorBadge = screen.getByTestId('tool-error-badge')
+    expect(errorBadge).toBeInTheDocument()
+    expect(errorBadge).toHaveTextContent('Execution Error')
+
+    // Error message rendered in output block
+    expect(screen.getByText(/Carrier tracking service timeout/i)).toBeInTheDocument()
+    expect(screen.getByText(/ch_snake_123/i)).toBeInTheDocument()
+  })
+
   it('copies JSON string to clipboard when clicking Copy JSON button', async () => {
     vi.useFakeTimers()
 

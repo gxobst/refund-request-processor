@@ -32,15 +32,56 @@ export type EvidenceItem = components['schemas']['EvidenceItem'] & {
   threatName?: string
   threat_name?: string
 }
-export type ClarificationTurn = components['schemas']['ClarificationTurn']
-export type ToolCallAudit = components['schemas']['ToolCallAudit']
+export type ClarificationTurn = Partial<components['schemas']['ClarificationTurn']> & {
+  cycle?: number
+  prompt?: string | null
+  response?: string | null
+  timestamp?: string
+  evidenceIds?: string[]
+  evidence_ids?: string[]
+  turnNumber?: number
+  turn_number?: number
+  questionPrompt?: string | null
+  question_prompt?: string | null
+  responseEvidence?: string | null | string[]
+  response_evidence?: string | null | string[]
+  respondedAt?: string | null
+  responded_at?: string | null
+}
+
+export type ToolCallAudit = Partial<components['schemas']['ToolCallAudit']> & {
+  toolName?: string
+  tool_name?: string
+  inputArgs?: Record<string, unknown>
+  input_args?: Record<string, unknown>
+  tool_input?: Record<string, unknown>
+  rawOutput?: Record<string, unknown>
+  raw_output?: Record<string, unknown>
+  outputData?: Record<string, unknown>
+  output_data?: Record<string, unknown>
+  tool_output?: Record<string, unknown>
+  durationSeconds?: number
+  duration_seconds?: number
+  executionTimeMs?: number
+  execution_time_ms?: number
+  timestamp?: string
+  executedAt?: string
+  executed_at?: string
+  errorMessage?: string | null
+  error_message?: string | null
+}
+
 export type MatchedPolicyRule = components['schemas']['MatchedPolicyRule']
 
 /**
  * RefundDetail represents the complete refund request record returned by the backend.
  * Aliased as RefundRecord for convenience and compatibility across back-office views.
  */
-export type RefundRecord = components['schemas']['RefundDetail'] & {
+export type RefundRecord = Omit<components['schemas']['RefundDetail'], 'clarificationHistory' | 'toolCalls'> & {
+  clarificationHistory?: ClarificationTurn[]
+  clarification_history?: ClarificationTurn[]
+  toolCalls?: ToolCallAudit[]
+  tool_calls?: ToolCallAudit[]
   escalationTier?: 'supervisor' | 'senior_manager' | null
   escalation_tier?: 'supervisor' | 'senior_manager' | null
   refundAmount?: number | null

@@ -145,4 +145,84 @@ describe('ClarificationHistoryViewer component', () => {
     ).toHaveTextContent(/direct customer submission/i)
     expect(screen.getByText('Direct submission from user.')).toBeInTheDocument()
   })
+
+  it('renders cycle badges, prompt cards, customer response cards, timestamps, and evidence chips for payloads using snake_case properties', () => {
+    const handleSelectEvidence = vi.fn()
+    const snakeCaseTurns: ClarificationTurn[] = [
+      {
+        turn_number: 1,
+        question_prompt: 'Please provide photos of the damaged shipping carton and label.',
+        response: 'Customer uploaded photos of outer box damage and shipping barcode label.',
+        response_evidence: ['evi_carton_01', 'evi_label_02'],
+        responded_at: '2026-09-28T14:30:00Z',
+      },
+      {
+        turn_number: 2,
+        question_prompt: 'Can you provide clear photo of the damaged inner contents?',
+        response_evidence: 'Customer confirms inner contents are completely destroyed.',
+        responded_at: '2026-09-28T15:00:00Z',
+      },
+    ]
+
+    render(
+      <ClarificationHistoryViewer
+        history={snakeCaseTurns}
+        onSelectEvidence={handleSelectEvidence}
+      />
+    )
+
+    // Cycle badges
+    expect(screen.getByText('Cycle 1')).toBeInTheDocument()
+    expect(screen.getByText('Cycle 2')).toBeInTheDocument()
+
+    // Prompt cards
+    expect(
+      screen.getByText('Please provide photos of the damaged shipping carton and label.')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Can you provide clear photo of the damaged inner contents?')
+    ).toBeInTheDocument()
+
+    // Customer response cards
+    expect(
+      screen.getByText('Customer uploaded photos of outer box damage and shipping barcode label.')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Customer confirms inner contents are completely destroyed.')
+    ).toBeInTheDocument()
+
+    // Timestamps
+    const timestamps = screen.getAllByTestId('turn-timestamp')
+    expect(timestamps.length).toBe(2)
+
+    // Evidence chips from response_evidence
+    const chips = screen.getAllByTestId('evidence-id-chip')
+    expect(chips.length).toBe(2)
+    expect(chips[0]).toHaveTextContent('evi_carton_01')
+    expect(chips[1]).toHaveTextContent('evi_label_02')
+
+    fireEvent.click(chips[0])
+    expect(handleSelectEvidence).toHaveBeenCalledWith('evi_carton_01')
+  })
+
+  it('renders turns correctly when using camelCase properties (turnNumber, questionPrompt, responseEvidence, respondedAt)', () => {
+    const camelTurns: ClarificationTurn[] = [
+      {
+        turnNumber: 3,
+        questionPrompt: 'Please upload original proof of purchase receipt.',
+        response: 'Receipt attached.',
+        responseEvidence: ['evi_receipt_03'],
+        respondedAt: '2026-09-28T16:00:00Z',
+      },
+    ]
+
+    render(<ClarificationHistoryViewer history={camelTurns} />)
+
+    expect(screen.getByText('Cycle 3')).toBeInTheDocument()
+    expect(
+      screen.getByText('Please upload original proof of purchase receipt.')
+    ).toBeInTheDocument()
+    expect(screen.getByText('Receipt attached.')).toBeInTheDocument()
+    expect(screen.getByText('evi_receipt_03')).toBeInTheDocument()
+  })
 })
