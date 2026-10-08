@@ -2,6 +2,14 @@ import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import {
+  lockScroll,
+  unlockScroll,
+  getActiveScrollLockCount,
+  __resetScrollLockCountForTesting,
+} from './Dialog'
+
+export { lockScroll, unlockScroll, getActiveScrollLockCount, __resetScrollLockCountForTesting }
 
 export interface DrawerProps {
   isOpen: boolean
@@ -26,13 +34,14 @@ export function Drawer({
 }: DrawerProps) {
   const drawerRef = React.useRef<HTMLDivElement>(null)
   const previousActiveElement = React.useRef<HTMLElement | null>(null)
+  const onCloseRef = React.useRef(onClose)
+  onCloseRef.current = onClose
 
   React.useEffect(() => {
     if (!isOpen) return
 
     previousActiveElement.current = document.activeElement as HTMLElement
-    const originalOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
+    lockScroll()
 
     const getFocusableElements = (): HTMLElement[] => {
       if (!drawerRef.current) return []
@@ -55,7 +64,7 @@ export function Drawer({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation()
-        onClose()
+        onCloseRef.current()
         return
       }
 
@@ -86,13 +95,13 @@ export function Drawer({
     document.addEventListener('keydown', handleKeyDown)
 
     return () => {
-      document.body.style.overflow = originalOverflow
+      unlockScroll()
       document.removeEventListener('keydown', handleKeyDown)
       if (previousActiveElement.current?.focus) {
         previousActiveElement.current.focus()
       }
     }
-  }, [isOpen, onClose])
+  }, [isOpen])
 
   if (!isOpen) return null
 

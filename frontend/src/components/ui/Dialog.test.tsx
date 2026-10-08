@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
@@ -8,10 +8,19 @@ import {
   DialogTitle,
   DialogDescription,
   DialogFooter,
+  __resetScrollLockCountForTesting,
+  getActiveScrollLockCount,
 } from './Dialog'
 import { Button } from './Button'
 
 describe('Dialog component', () => {
+  beforeEach(() => {
+    __resetScrollLockCountForTesting()
+  })
+
+  afterEach(() => {
+    __resetScrollLockCountForTesting()
+  })
   it('does not render content when isOpen is false', () => {
     render(
       <Dialog isOpen={false} onClose={vi.fn()}>
@@ -299,5 +308,192 @@ describe('Dialog component', () => {
 
     expect(document.activeElement).toBe(trigger)
     document.body.removeChild(trigger)
+  })
+
+  describe('Scroll locking and reference counting', () => {
+    it('sets document.body.style.overflow to "hidden" when dialog opens', () => {
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+
+      render(
+        <Dialog isOpen={true} onClose={vi.fn()}>
+          <div>Dialog Content</div>
+        </Dialog>
+      )
+
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+    })
+
+    it('restores document.body.style.overflow to "" when dialog closes', () => {
+      const { rerender } = render(
+        <Dialog isOpen={true} onClose={vi.fn()}>
+          <div>Dialog Content</div>
+        </Dialog>
+      )
+
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+
+      rerender(
+        <Dialog isOpen={false} onClose={vi.fn()}>
+          <div>Dialog Content</div>
+        </Dialog>
+      )
+
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+    })
+
+    it('restores document.body.style.overflow to "" when an open dialog unmounts', () => {
+      const { unmount } = render(
+        <Dialog isOpen={true} onClose={vi.fn()}>
+          <div>Dialog Content</div>
+        </Dialog>
+      )
+
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+
+      unmount()
+
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+    })
+
+    it('does not leave body scroll locked to "hidden" once all dialogs are closed when body overflow was already "hidden"', () => {
+      document.body.style.overflow = 'hidden'
+
+      const { rerender } = render(
+        <Dialog isOpen={true} onClose={vi.fn()}>
+          <div>Dialog Content</div>
+        </Dialog>
+      )
+
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+
+      rerender(
+        <Dialog isOpen={false} onClose={vi.fn()}>
+          <div>Dialog Content</div>
+        </Dialog>
+      )
+
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+    })
+
+    it('completely restores document.body.style.overflow to "" after each closure when opening and closing multiple dialogs successively', () => {
+      function SuccessiveDialogs() {
+        const [activeDialog, setActiveDialog] = React.useState<'A' | 'B' | null>(null)
+        return (
+          <div>
+            <button data-testid="open-a" onClick={() => setActiveDialog('A')}>Open A</button>
+            <button data-testid="open-b" onClick={() => setActiveDialog('B')}>Open B</button>
+            <button data-testid="close" onClick={() => setActiveDialog(null)}>Close</button>
+            <Dialog isOpen={activeDialog === 'A'} onClose={() => setActiveDialog(null)}>
+              <div>Dialog A</div>
+            </Dialog>
+            <Dialog isOpen={activeDialog === 'B'} onClose={() => setActiveDialog(null)}>
+              <div>Dialog B</div>
+            </Dialog>
+          </div>
+        )
+      }
+
+      render(<SuccessiveDialogs />)
+
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+
+      // Open Dialog A
+      fireEvent.click(screen.getByTestId('open-a'))
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+
+      // Close Dialog A
+      fireEvent.click(screen.getByTestId('close'))
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+
+      // Open Dialog B
+      fireEvent.click(screen.getByTestId('open-b'))
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+
+      // Close Dialog B
+      fireEvent.click(screen.getByTestId('close'))
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+    })
+
+    it('maintains document.body.style.overflow as "hidden" while either dialog is open concurrently or nested, and restores "" once both close', () => {
+      function ConcurrentDialogs() {
+        const [isAOpen, setIsAOpen] = React.useState(true)
+        const [isBOpen, setIsBOpen] = React.useState(true)
+        return (
+          <div>
+            <button data-testid="close-a" onClick={() => setIsAOpen(false)}>Close A</button>
+            <button data-testid="close-b" onClick={() => setIsBOpen(false)}>Close B</button>
+            <Dialog isOpen={isAOpen} onClose={() => setIsAOpen(false)}>
+              <div>Dialog A</div>
+            </Dialog>
+            <Dialog isOpen={isBOpen} onClose={() => setIsBOpen(false)}>
+              <div>Dialog B</div>
+            </Dialog>
+          </div>
+        )
+      }
+
+      render(<ConcurrentDialogs />)
+
+      // Both dialogs open -> count = 2, overflow = 'hidden'
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(2)
+
+      // Close Dialog A -> Dialog B is still open, count = 1, overflow still 'hidden'
+      fireEvent.click(screen.getByTestId('close-a'))
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+
+      // Close Dialog B -> all closed, count = 0, overflow restored to ''
+      fireEvent.click(screen.getByTestId('close-b'))
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+    })
+
+    it('handles closing the nested dialog before the outer dialog without prematurely unlocking', () => {
+      function NestedDialogs() {
+        const [isAOpen, setIsAOpen] = React.useState(true)
+        const [isBOpen, setIsBOpen] = React.useState(true)
+        return (
+          <div>
+            <button data-testid="close-a" onClick={() => setIsAOpen(false)}>Close A</button>
+            <button data-testid="close-b" onClick={() => setIsBOpen(false)}>Close B</button>
+            <Dialog isOpen={isAOpen} onClose={() => setIsAOpen(false)}>
+              <div>Dialog A</div>
+            </Dialog>
+            <Dialog isOpen={isBOpen} onClose={() => setIsBOpen(false)}>
+              <div>Dialog B</div>
+            </Dialog>
+          </div>
+        )
+      }
+
+      render(<NestedDialogs />)
+
+      expect(getActiveScrollLockCount()).toBe(2)
+      expect(document.body.style.overflow).toBe('hidden')
+
+      // Close Dialog B first
+      fireEvent.click(screen.getByTestId('close-b'))
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(getActiveScrollLockCount()).toBe(1)
+
+      // Now close Dialog A
+      fireEvent.click(screen.getByTestId('close-a'))
+      expect(document.body.style.overflow).toBe('')
+      expect(getActiveScrollLockCount()).toBe(0)
+    })
   })
 })

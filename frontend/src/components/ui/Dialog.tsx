@@ -3,6 +3,35 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
+let activeScrollLockCount = 0
+
+export function lockScroll(): void {
+  if (typeof document === 'undefined') return
+  if (activeScrollLockCount === 0) {
+    document.body.style.overflow = 'hidden'
+  }
+  activeScrollLockCount++
+}
+
+export function unlockScroll(): void {
+  if (typeof document === 'undefined') return
+  activeScrollLockCount = Math.max(0, activeScrollLockCount - 1)
+  if (activeScrollLockCount === 0) {
+    document.body.style.overflow = ''
+  }
+}
+
+export function getActiveScrollLockCount(): number {
+  return activeScrollLockCount
+}
+
+export function __resetScrollLockCountForTesting(): void {
+  activeScrollLockCount = 0
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = ''
+  }
+}
+
 export interface DialogProps {
   isOpen: boolean
   onClose: () => void
@@ -41,8 +70,7 @@ export function Dialog({
     previousActiveElement.current = document.activeElement as HTMLElement
 
     // Body scroll lock
-    const originalOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
+    lockScroll()
 
     const getFocusableElements = (): HTMLElement[] => {
       if (!dialogRef.current) return []
@@ -102,7 +130,7 @@ export function Dialog({
 
     return () => {
       hasInitialFocusRef.current = false
-      document.body.style.overflow = originalOverflow
+      unlockScroll()
       document.removeEventListener('keydown', handleKeyDown)
       if (previousActiveElement.current?.focus) {
         previousActiveElement.current.focus()
