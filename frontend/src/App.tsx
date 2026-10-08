@@ -143,7 +143,7 @@ function AppContent() {
               className="bg-slate-900 text-white hover:bg-slate-800"
             >
               <Plus className="h-4 w-4 mr-1.5" />
-              + New Refund
+              New Refund
             </Button>
           </div>
         </div>

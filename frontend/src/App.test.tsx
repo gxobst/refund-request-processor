@@ -24,7 +24,8 @@ describe('App smoke tests', () => {
 
     // Section header and New Refund button
     expect(screen.getByText(/Back-Office Operations/i)).toBeInTheDocument()
-    expect(screen.getByTestId('new-refund-button')).toHaveTextContent(/\+ New Refund/i)
+    expect(screen.getByTestId('new-refund-button')).toHaveTextContent('New Refund')
+    expect(screen.getByTestId('new-refund-button')).not.toHaveTextContent('+')
 
     // Refund queue table renders records
     await waitFor(() => {
