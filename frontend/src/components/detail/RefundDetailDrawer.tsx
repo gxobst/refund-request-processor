@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   RotateCcw,
@@ -14,9 +14,12 @@ import {
   Lock,
   Copy,
   Check,
+  Upload,
+  Loader2,
+  Image as ImageIcon,
 } from 'lucide-react'
 import { useUserRole } from '@/context/RoleContext'
-import { getRefundById } from '@/services/refundService'
+import { getRefundById, uploadEvidence } from '@/services/refundService'
 import {
   Drawer,
   DrawerHeader,
@@ -30,7 +33,8 @@ import { StatusBadge } from '@/components/badges/StatusBadge'
 import { cn } from '@/lib/utils'
 import { CustomerClarificationModal } from '@/components/modals/CustomerClarificationModal'
 import { EvidenceGallery } from '@/components/evidence/EvidenceGallery'
-import type { RefundRecord, ProblemDetails } from '@/types/api'
+import { validateImageDimensions, compressImage } from '@/utils/imageUtils'
+import type { RefundRecord, ProblemDetails, EvidenceItem } from '@/types/api'
 
 export interface RefundDetailDrawerProps {
   refundId: string | null
@@ -273,6 +277,128 @@ export function RefundDetailDrawer({
       setIsInternalClarifyOpen(true)
     }
   }
+
+  // Evidence upload state and logic
+  const queryClient = useQueryClient()
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const [isUploading, setIsUploading] = React.useState(false)
+  const [dimensionError, setDimensionError] = React.useState<string | null>(null)
+  const [uploadError, setUploadError] = React.useState<{ title?: string; detail: string } | null>(null)
+  const [uploadSuccessMessage, setUploadSuccessMessage] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    setDimensionError(null)
+    setUploadError(null)
+    setUploadSuccessMessage(null)
+    setIsUploading(false)
+  }, [isOpen, effectiveRefundId])
+
+  const handleTriggerUpload = () => {
+    if (fileInputRef.current) {
+      fileInputRef.current.click()
+    }
+  }
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    setDimensionError(null)
+    setUploadError(null)
+    setUploadSuccessMessage(null)
+
+    // Reset input value so re-selecting the same file fires change event
+    event.target.value = ''
+
+    // 1. File size limit enforcement (5MB = 5,242,880 bytes)
+    const MAX_FILE_SIZE = 5 * 1024 * 1024
+    if (file.size > MAX_FILE_SIZE) {
+      setUploadError({
+        title: 'Payload Too Large',
+        detail: 'Image file size exceeds the 5MB maximum limit (5,242,880 bytes). Please upload a smaller image.',
+      })
+      return
+    }
+
+    // 2. File type enforcement (image/png, image/jpeg, image/jpg, image/webp)
+    const supportedMimes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp']
+    const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase()
+    const supportedExts = ['.png', '.jpg', '.jpeg', '.webp']
+    const isSupported =
+      (file.type && supportedMimes.includes(file.type.toLowerCase())) ||
+      supportedExts.includes(ext)
+
+    if (!isSupported) {
+      setUploadError({
+        title: 'Unsupported File Type',
+        detail: 'Only image files (.png, .jpg, .jpeg, .webp) are supported.',
+      })
+      return
+    }
+
+    // 3. Client-side dimension pre-validation
+    const dimResult = await validateImageDimensions(file)
+    if (!dimResult.valid) {
+      setDimensionError(
+        dimResult.error || 'Image dimensions must be between 50x50 and 8192x8192 pixels.'
+      )
+      return
+    }
+
+    // 4. Compress image and dispatch multipart/form-data upload
+    setIsUploading(true)
+    try {
+      const fileToUpload = await compressImage(file)
+      const updatedRecord = await uploadEvidence(effectiveRefundId, fileToUpload)
+
+      setUploadSuccessMessage('Evidence attached successfully.')
+
+      if (refundId) {
+        queryClient.setQueryData(['refund', refundId], updatedRecord)
+      }
+      if (effectiveRefundId) {
+        queryClient.setQueryData(['refund', effectiveRefundId], updatedRecord)
+      }
+      queryClient.invalidateQueries({ queryKey: ['refund', effectiveRefundId] })
+      queryClient.invalidateQueries({ queryKey: ['refunds'] })
+    } catch (err: unknown) {
+      const errorWithProblem = err as Error & { problem?: ProblemDetails }
+      if (errorWithProblem.problem) {
+        setUploadError({
+          title: errorWithProblem.problem.title || 'Evidence Upload Failed',
+          detail:
+            errorWithProblem.problem.detail ||
+            errorWithProblem.message ||
+            'Unable to upload evidence attachment.',
+        })
+      } else {
+        setUploadError({
+          title: 'Evidence Upload Failed',
+          detail: errorWithProblem.message || 'Unable to upload evidence attachment.',
+        })
+      }
+    } finally {
+      setIsUploading(false)
+    }
+  }
+
+  const effectiveEvidenceList = (refund?.evidence || (rec.evidence as EvidenceItem[]) || []) as EvidenceItem[]
+
+  const otherChildren = React.useMemo(() => {
+    if (!children) return []
+    return React.Children.toArray(children).filter((child) => {
+      if (React.isValidElement(child)) {
+        if (
+          child.type === EvidenceGallery ||
+          (child.type as { displayName?: string; name?: string })?.name === 'EvidenceGallery' ||
+          (child.type as { displayName?: string; name?: string })?.displayName === 'EvidenceGallery'
+        ) {
+          return false
+        }
+      }
+      return true
+    })
+  }, [children])
 
   return (
     <Drawer
@@ -639,16 +765,103 @@ export function RefundDetailDrawer({
               </div>
             </section>
 
-            {/* Child Slots Container (Evidence Gallery, Clarification History, Tool Execution Audit) */}
-            {children ? (
-              <div data-testid="detail-drawer-children-slot" className="space-y-6 pt-2">
-                {children}
+            {/* Customer Evidence Section */}
+            <section
+              data-testid="section-evidence"
+              className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm space-y-3"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <div className="flex items-center space-x-2 text-slate-800 font-semibold text-sm">
+                  <ImageIcon className="h-4 w-4 text-slate-600" />
+                  <span>Customer Evidence & Attachments</span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    data-testid="evidence-file-input"
+                    accept="image/png,image/jpeg,image/jpg,image/webp"
+                    className="hidden"
+                    onChange={handleFileChange}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="upload-evidence-button"
+                    disabled={isUploading || !effectiveRefundId}
+                    onClick={handleTriggerUpload}
+                    className="h-7 px-2.5 text-xs text-slate-700 hover:text-slate-900 border-slate-200 flex items-center space-x-1"
+                  >
+                    {isUploading ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin text-slate-500" />
+                        <span>Uploading...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-3.5 w-3.5 mr-1 text-slate-500" />
+                        <span>Upload Evidence</span>
+                      </>
+                    )}
+                  </Button>
+                </div>
               </div>
-            ) : refund?.evidence && refund.evidence.length > 0 ? (
+
+              {/* Dimension Pre-validation Error Banner */}
+              {dimensionError && (
+                <div
+                  role="alert"
+                  data-testid="evidence-dimension-error"
+                  className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 flex items-start space-x-2"
+                >
+                  <AlertCircle className="h-4 w-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-rose-900">Image Dimension Error</div>
+                    <div className="text-rose-800">{dimensionError}</div>
+                  </div>
+                </div>
+              )}
+
+              {/* Upload Error Banner */}
+              {uploadError && (
+                <div
+                  role="alert"
+                  data-testid="evidence-upload-error"
+                  className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 flex items-start space-x-2"
+                >
+                  <AlertCircle className="h-4 w-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    {uploadError.title && (
+                      <div className="font-semibold text-rose-900">{uploadError.title}</div>
+                    )}
+                    <div className="text-rose-800">{uploadError.detail}</div>
+                  </div>
+                </div>
+              )}
+
+              {/* Upload Success Banner */}
+              {uploadSuccessMessage && (
+                <div
+                  role="status"
+                  data-testid="evidence-upload-success"
+                  className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 flex items-start space-x-2"
+                >
+                  <Check className="h-4 w-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                  <div className="text-emerald-800">{uploadSuccessMessage}</div>
+                </div>
+              )}
+
+              {/* Evidence Gallery View */}
+              <EvidenceGallery evidence={effectiveEvidenceList} />
+            </section>
+
+            {/* Child Slots Container (Clarification History, Tool Execution Audit, etc.) */}
+            {otherChildren.length > 0 && (
               <div data-testid="detail-drawer-children-slot" className="space-y-6 pt-2">
-                <EvidenceGallery evidence={refund.evidence} />
+                {otherChildren}
               </div>
-            ) : null}
+            )}
           </>
         )}
       </DrawerContent>

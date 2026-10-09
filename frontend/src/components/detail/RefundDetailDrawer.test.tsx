@@ -8,6 +8,7 @@ import type { RefundRecord } from '@/types/api'
 
 vi.mock('@/services/refundService', () => ({
   getRefundById: vi.fn(),
+  uploadEvidence: vi.fn(),
 }))
 
 function createTestQueryClient() {
@@ -72,13 +73,83 @@ const mockOverriddenRecord: RefundRecord = {
 } as unknown as RefundRecord
 
 describe('RefundDetailDrawer component', () => {
+  const originalCreateObjectURL = window.URL?.createObjectURL
+  const originalRevokeObjectURL = window.URL?.revokeObjectURL
+  const originalImage = window.Image
+  const originalGetContext = HTMLCanvasElement.prototype.getContext
+  const originalToBlob = HTMLCanvasElement.prototype.toBlob
+
+  let mockImageWidth = 800
+  let mockImageHeight = 600
+  let mockImageShouldFail = false
+
+  class TestMockImage {
+    naturalWidth = 0
+    naturalHeight = 0
+    width = 0
+    height = 0
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    private _src = ''
+
+    set src(value: string) {
+      this._src = value
+      queueMicrotask(() => {
+        if (mockImageShouldFail) {
+          this.onerror?.()
+        } else {
+          this.naturalWidth = mockImageWidth
+          this.naturalHeight = mockImageHeight
+          this.width = mockImageWidth
+          this.height = mockImageHeight
+          this.onload?.()
+        }
+      })
+    }
+
+    get src() {
+      return this._src
+    }
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     vi.useRealTimers()
+    mockImageWidth = 800
+    mockImageHeight = 600
+    mockImageShouldFail = false
+
+    window.URL.createObjectURL = vi.fn().mockReturnValue('blob:http://localhost/mock-blob-uuid')
+    window.URL.revokeObjectURL = vi.fn()
+    // @ts-expect-error Mocking Image constructor
+    window.Image = TestMockImage
+
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockImplementation(function () {
+      return {
+        drawImage: vi.fn(),
+      }
+    })
+
+    HTMLCanvasElement.prototype.toBlob = vi.fn().mockImplementation(function (
+      cb: (blob: Blob | null) => void
+    ) {
+      cb(new Blob(['compressed-image-bytes'], { type: 'image/jpeg' }))
+    })
   })
 
   afterEach(() => {
     vi.useRealTimers()
+    if (originalCreateObjectURL) {
+      window.URL.createObjectURL = originalCreateObjectURL
+    }
+    if (originalRevokeObjectURL) {
+      window.URL.revokeObjectURL = originalRevokeObjectURL
+    }
+    if (originalImage) {
+      window.Image = originalImage
+    }
+    HTMLCanvasElement.prototype.getContext = originalGetContext
+    HTMLCanvasElement.prototype.toBlob = originalToBlob
   })
 
   it('does not render content when isOpen is false', () => {
@@ -476,5 +547,230 @@ describe('RefundDetailDrawer component', () => {
     expect(
       screen.getByText(/no email generated for this workflow state/i)
     ).toBeInTheDocument()
+  })
+
+  it('renders upload-evidence-button in the Evidence section when drawer is open', async () => {
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockDetailRecord)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-12345" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('section-evidence')).toBeInTheDocument()
+    })
+
+    const uploadBtn = screen.getByTestId('upload-evidence-button')
+    expect(uploadBtn).toBeInTheDocument()
+    expect(uploadBtn).toHaveTextContent(/upload evidence/i)
+    expect(uploadBtn).not.toBeDisabled()
+
+    const fileInput = screen.getByTestId('evidence-file-input')
+    expect(fileInput).toHaveAttribute('accept', 'image/png,image/jpeg,image/jpg,image/webp')
+
+    // Clicking upload button triggers click on hidden file input
+    const clickSpy = vi.spyOn(fileInput, 'click')
+    fireEvent.click(uploadBtn)
+    expect(clickSpy).toHaveBeenCalled()
+  })
+
+  it('shows evidence-dimension-error and blocks upload when image resolution is below 50x50', async () => {
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockDetailRecord)
+    mockImageWidth = 30
+    mockImageHeight = 40
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-12345" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-evidence-button')).toBeInTheDocument()
+    })
+
+    const tinyFile = new File(['dummy-bytes'], 'tiny_photo.png', { type: 'image/png' })
+    const fileInput = screen.getByTestId('evidence-file-input')
+
+    fireEvent.change(fileInput, { target: { files: [tinyFile] } })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evidence-dimension-error')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('evidence-dimension-error')).toHaveTextContent(
+      /below minimum required resolution of 50x50 pixels/i
+    )
+    expect(refundService.uploadEvidence).not.toHaveBeenCalled()
+  })
+
+  it('shows evidence-dimension-error and blocks upload when image resolution exceeds 8192x8192', async () => {
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockDetailRecord)
+    mockImageWidth = 9000
+    mockImageHeight = 8500
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-12345" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-evidence-button')).toBeInTheDocument()
+    })
+
+    const hugeFile = new File(['dummy-bytes'], 'huge_photo.jpg', { type: 'image/jpeg' })
+    const fileInput = screen.getByTestId('evidence-file-input')
+
+    fireEvent.change(fileInput, { target: { files: [hugeFile] } })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evidence-dimension-error')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('evidence-dimension-error')).toHaveTextContent(
+      /exceed maximum allowed resolution of 8192x8192 pixels/i
+    )
+    expect(refundService.uploadEvidence).not.toHaveBeenCalled()
+  })
+
+  it('blocks upload and displays evidence-upload-error when file exceeds 5MB limit', async () => {
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockDetailRecord)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-12345" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-evidence-button')).toBeInTheDocument()
+    })
+
+    // Create a 6MB dummy file
+    const oversizedFile = new File([new ArrayBuffer(6 * 1024 * 1024)], 'giant_photo.jpg', {
+      type: 'image/jpeg',
+    })
+    const fileInput = screen.getByTestId('evidence-file-input')
+
+    fireEvent.change(fileInput, { target: { files: [oversizedFile] } })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evidence-upload-error')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('evidence-upload-error')).toHaveTextContent(/5MB maximum limit/i)
+    expect(refundService.uploadEvidence).not.toHaveBeenCalled()
+  })
+
+  it('blocks upload and displays evidence-upload-error when file is a non-image type', async () => {
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockDetailRecord)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-12345" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-evidence-button')).toBeInTheDocument()
+    })
+
+    const pdfFile = new File(['%PDF-1.4 dummy'], 'claim_receipt.pdf', {
+      type: 'application/pdf',
+    })
+    const fileInput = screen.getByTestId('evidence-file-input')
+
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evidence-upload-error')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('evidence-upload-error')).toHaveTextContent(
+      /only image files \(\.png, \.jpg, \.jpeg, \.webp\) are supported/i
+    )
+    expect(refundService.uploadEvidence).not.toHaveBeenCalled()
+  })
+
+  it('compresses and uploads valid image calling refundService.uploadEvidence and updates drawer state', async () => {
+    mockImageWidth = 800
+    mockImageHeight = 600
+
+    const updatedWithEvidence = {
+      ...mockDetailRecord,
+      evidence: [
+        {
+          evidenceId: 'evi-new-1',
+          filename: 'broken_plate.jpg',
+          contentType: 'image/jpeg',
+          sizeBytes: 150000,
+          url: 'https://storage.example.com/broken_plate.jpg',
+          createdAt: new Date().toISOString(),
+          scanStatus: 'clean',
+        },
+      ],
+    } as unknown as RefundRecord
+
+    vi.mocked(refundService.getRefundById)
+      .mockResolvedValueOnce(mockDetailRecord)
+      .mockResolvedValue(updatedWithEvidence)
+    vi.mocked(refundService.uploadEvidence).mockResolvedValue(updatedWithEvidence)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-12345" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-evidence-button')).toBeInTheDocument()
+    })
+
+    const validFile = new File(['valid-image-binary'], 'broken_plate.jpg', {
+      type: 'image/jpeg',
+    })
+    const fileInput = screen.getByTestId('evidence-file-input')
+
+    fireEvent.change(fileInput, { target: { files: [validFile] } })
+
+    await waitFor(() => {
+      expect(refundService.uploadEvidence).toHaveBeenCalledWith('ref-12345', expect.any(File))
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evidence-upload-success')).toBeInTheDocument()
+      expect(screen.getByText('broken_plate.jpg')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('evidence-card')).toBeInTheDocument()
+  })
+
+  it('renders RFC 9457 error in evidence-upload-error banner when upload API fails', async () => {
+    mockImageWidth = 800
+    mockImageHeight = 600
+
+    const uploadApiError = Object.assign(new Error('Payload Too Large'), {
+      problem: {
+        title: 'Payload Too Large',
+        status: 413,
+        detail: 'Uploaded evidence file exceeds the maximum 5MB threshold on server.',
+      },
+    })
+
+    vi.mocked(refundService.getRefundById).mockResolvedValue(mockDetailRecord)
+    vi.mocked(refundService.uploadEvidence).mockRejectedValue(uploadApiError)
+
+    renderWithClient(
+      <RefundDetailDrawer refundId="ref-12345" isOpen={true} onClose={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-evidence-button')).toBeInTheDocument()
+    })
+
+    const validFile = new File(['valid-bytes'], 'shattered.png', { type: 'image/png' })
+    const fileInput = screen.getByTestId('evidence-file-input')
+
+    fireEvent.change(fileInput, { target: { files: [validFile] } })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evidence-upload-error')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('evidence-upload-error')).toHaveTextContent('Payload Too Large')
+    expect(screen.getByTestId('evidence-upload-error')).toHaveTextContent(
+      'Uploaded evidence file exceeds the maximum 5MB threshold on server.'
+    )
   })
 })
