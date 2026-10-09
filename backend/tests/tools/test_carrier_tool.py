@@ -176,3 +176,27 @@ def test_query_carrier_tracking_trk_1010():
     assert result["carrier"] == "FedEx"
     assert result["delivery_status"] == "delivered"
     assert result["proof_of_delivery_photo_available"] is True
+
+
+def test_query_carrier_tracking_ups_tracking_number():
+    """Verify query_carrier_tracking('1Z9999999999999999') returns found=True, carrier='UPS', and delivery_status='in_transit'."""
+    result = query_carrier_tracking("1Z9999999999999999")
+    assert result["found"] is True
+    assert result["tracking_number"] == "1Z9999999999999999"
+    assert result["carrier"] == "UPS"
+    assert result["delivery_status"] == "in_transit"
+    assert len(result["events"]) > 0
+
+
+def test_query_carrier_tracking_with_carrier_arg():
+    """Verify query_carrier_tracking accepts optional carrier argument."""
+    # Known shipment with carrier argument
+    res_known = query_carrier_tracking("FX-987654321", carrier="FedEx")
+    assert res_known["found"] is True
+    assert res_known["carrier"] == "FedEx"
+
+    # Unknown shipment with carrier argument preserves requested carrier
+    res_unknown = query_carrier_tracking("TRK-UNKNOWN", carrier="UPS")
+    assert res_unknown["found"] is False
+    assert res_unknown["carrier"] == "UPS"
+

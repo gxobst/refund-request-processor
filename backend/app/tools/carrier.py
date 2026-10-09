@@ -13,9 +13,16 @@ class CallableStructuredTool(StructuredTool):
         if args and not kwargs:
             if self.args_schema:
                 schema_fields = list(self.args_schema.model_fields.keys())
-                if len(schema_fields) == 1:
-                    return self.invoke({schema_fields[0]: args[0]})
+                if len(args) <= len(schema_fields):
+                    payload = {field: val for field, val in zip(schema_fields, args)}
+                    return self.invoke(payload)
             return self.invoke(args[0] if isinstance(args[0], dict) else {"input": args[0]})
+        if args and kwargs:
+            if self.args_schema:
+                schema_fields = list(self.args_schema.model_fields.keys())
+                payload = {field: val for field, val in zip(schema_fields, args)}
+                payload.update(kwargs)
+                return self.invoke(payload)
         return self.invoke(kwargs)
 
 
@@ -26,6 +33,10 @@ class CarrierTrackingInput(BaseModel):
         ...,
         min_length=1,
         description="Carrier tracking number to look up.",
+    )
+    carrier: str | None = Field(
+        default=None,
+        description="Optional carrier name (e.g. 'UPS', 'FedEx').",
     )
 
     @field_validator("tracking_number")
@@ -39,6 +50,22 @@ class CarrierTrackingInput(BaseModel):
 
 # Representative FedEx shipments covering key delivery states
 MOCK_CARRIER_REGISTRY: dict[str, dict[str, Any]] = {
+    "1Z9999999999999999": {
+        "tracking_number": "1Z9999999999999999",
+        "carrier": "UPS",
+        "delivery_status": "in_transit",
+        "delivery_date": None,
+        "delivery_address": "500 Innovation Blvd, Austin, TX 78701",
+        "proof_of_delivery_photo_available": False,
+        "events": [
+            {
+                "timestamp": "2026-09-19 10:00:00",
+                "location": "Louisville, KY",
+                "status": "in_transit",
+                "description": "Departed UPS facility in transit.",
+            },
+        ],
+    },
     "FX-987654321": {
         "tracking_number": "FX-987654321",
         "carrier": "FedEx",
@@ -277,13 +304,13 @@ MOCK_CARRIER_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 
-def _make_invalid_carrier_response(tracking_number: str = "") -> dict[str, Any]:
+def _make_invalid_carrier_response(tracking_number: str = "", carrier: str | None = None) -> dict[str, Any]:
     """Construct standard invalid response payload for blank or missing tracking number."""
     return {
         "found": False,
         "tracking_number": tracking_number,
         "error": "Tracking number must not be empty or blank.",
-        "carrier": "FedEx",
+        "carrier": carrier or "FedEx",
         "delivery_status": "invalid",
         "delivery_date": None,
         "delivery_address": None,
@@ -295,30 +322,36 @@ def _make_invalid_carrier_response(tracking_number: str = "") -> dict[str, Any]:
 def _handle_carrier_validation_error(err: Any) -> dict[str, Any]:
     """Handle LangChain / Pydantic validation error gracefully during tool invocation."""
     input_val = ""
+    carrier_val = None
     if hasattr(err, "errors"):
         errors = err.errors()
         if errors and "input" in errors[0]:
             val = errors[0]["input"]
             if isinstance(val, dict):
                 input_val = str(val.get("tracking_number", ""))
+                carrier_val = val.get("carrier")
             elif val is not None:
                 input_val = str(val)
-    return _make_invalid_carrier_response(input_val)
+    return _make_invalid_carrier_response(input_val, carrier=carrier_val)
 
 
 @tool("query_carrier_tracking", args_schema=CarrierTrackingInput)
-def query_carrier_tracking(tracking_number: str) -> dict[str, Any]:
+def query_carrier_tracking(tracking_number: str, carrier: str | None = None) -> dict[str, Any]:
     """Query carrier tracking information, delivery status, dates, and proof-of-delivery photos.
 
     Args:
-        tracking_number: The carrier tracking number to look up (e.g. 'FX-987654321', 'TRK-1004').
+        tracking_number: The carrier tracking number to look up (e.g. 'FX-987654321', 'TRK-1004', '1Z9999999999999999').
+        carrier: Optional carrier name (e.g. 'UPS', 'FedEx').
 
     Returns:
         Structured dictionary containing shipment status, delivery date, photo availability,
         and chronological tracking events.
     """
     if not tracking_number or not isinstance(tracking_number, str) or not tracking_number.strip():
-        return _make_invalid_carrier_response(str(tracking_number) if tracking_number is not None else "")
+        return _make_invalid_carrier_response(
+            str(tracking_number) if tracking_number is not None else "",
+            carrier=carrier,
+        )
 
     clean_tracking = tracking_number.strip()
     lookup_key = clean_tracking.upper()
@@ -328,7 +361,7 @@ def query_carrier_tracking(tracking_number: str) -> dict[str, Any]:
         return {
             "found": True,
             "tracking_number": record["tracking_number"],
-            "carrier": record.get("carrier", "FedEx"),
+            "carrier": record.get("carrier") or carrier or "FedEx",
             "delivery_status": record["delivery_status"],
             "delivery_date": record["delivery_date"],
             "delivery_address": record["delivery_address"],
@@ -341,7 +374,7 @@ def query_carrier_tracking(tracking_number: str) -> dict[str, Any]:
         "found": False,
         "tracking_number": clean_tracking,
         "error": f"Tracking number '{clean_tracking}' not found.",
-        "carrier": "FedEx",
+        "carrier": carrier or "FedEx",
         "delivery_status": "unknown",
         "delivery_date": None,
         "delivery_address": None,

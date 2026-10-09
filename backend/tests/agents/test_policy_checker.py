@@ -575,7 +575,7 @@ def test_check_policy_invoking_payment_tool_records_tool_calls_audit():
     )
     mock_llm = MockToolCallingLLM(responses=[tool_call_msg], final_output=expected_output)
 
-    result = check_policy(category="late_delivery", order=order, llm=mock_llm)
+    result = check_policy(category="missing_item", order=order, llm=mock_llm)
 
     assert len(result.tool_calls) == 1
     audit = result.tool_calls[0]
@@ -2300,6 +2300,265 @@ def test_check_policy_wrong_item_inconclusive_image_returns_ambiguous():
     assert result.policy_status == "ambiguous"
     assert "wrong_item_verification" in result.failed_rules
     assert "supervisor" in result.policy_reasoning.lower() or "inconclusive" in result.policy_reasoning.lower() or "blurry" in result.policy_reasoning.lower()
+
+
+# ==============================================================================
+# Task 111: Mandatory Carrier Tracking Tool Invocation for Late Delivery Claims
+# ==============================================================================
+
+
+def test_late_delivery_claim_mandates_and_executes_carrier_tracking():
+    """AC: Late delivery claims mandate query_carrier_tracking and record tool execution in tool_calls."""
+    from app.agents.policy_checker import POLICY_CHECKER_SYSTEM_PROMPT
+
+    # 1. Verify system prompt instructions
+    assert "MANDATORY TOOL USAGE: For any late delivery claim or delivery delay dispute, you MUST invoke the query_carrier_tracking tool with the order's tracking number and carrier before making a determination. Do not assume transit status from order dates alone without verifying carrier tracking events." in POLICY_CHECKER_SYSTEM_PROMPT
+    assert "MANDATORY CARRIER TRACKING: For any late delivery claim or transit delay dispute, you MUST invoke the `query_carrier_tracking` tool with the order tracking number and carrier before making a determination." in POLICY_CHECKER_SYSTEM_PROMPT
+
+    # 2. Arrange late_delivery claim with tool calling model
+    order = {
+        "order_id": "ORD-1005",
+        "item": "Standing Desk Converter",
+        "purchase_date": "2026-09-18",
+        "delivery_date": None,
+        "order_amount": 199.99,
+        "delivery_status": "in_transit",
+    }
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{
+            "name": "query_carrier_tracking",
+            "args": {"tracking_number": "TRK-1005", "carrier": "FedEx"},
+            "id": "call_trk_tc05_mandate",
+        }],
+    )
+    synthesis_msg = AIMessage(
+        content=json.dumps({
+            "policy_status": "pass",
+            "passed_rules": ["refund_window_days", "eligible_delivery_statuses", "max_order_amount"],
+            "failed_rules": [],
+            "policy_reasoning": "Carrier tracking confirmed shipment is delayed in transit past SLA.",
+        })
+    )
+    mock_llm = MagicMock()
+    bound_mock = MagicMock()
+    bound_mock.invoke.side_effect = [tool_call_msg, synthesis_msg]
+    mock_llm.bind_tools.return_value = bound_mock
+
+    result = check_policy(
+        category="late_delivery",
+        order=order,
+        llm=mock_llm,
+        customer_request_text="Package has not arrived and is past estimated delivery.",
+    )
+
+    # 3. Assert mandate was injected into HumanMessage
+    assert bound_mock.invoke.called
+    first_invocation_messages = bound_mock.invoke.call_args_list[0][0][0]
+    human_msg = next(m for m in first_invocation_messages if isinstance(m, HumanMessage))
+    assert "Late Delivery Mandate" in str(human_msg.content)
+    assert "query_carrier_tracking" in str(human_msg.content)
+
+    # 4. Assert tool_calls contains the carrier tracking call
+    assert result.policy_status == "pass"
+    assert len(result.tool_calls) == 1
+    call_entry = result.tool_calls[0]
+    assert call_entry["tool_name"] == "query_carrier_tracking"
+    assert call_entry["tool_call_id"] == "call_trk_tc05_mandate"
+    assert call_entry["tool_input"]["tracking_number"] == "TRK-1005"
+    assert call_entry["tool_output"]["found"] is True
+    assert call_entry["tool_output"]["delivery_status"] == "in_transit"
+    assert "duration" in call_entry
+    assert call_entry["duration"] >= 0
+    assert "timestamp" in call_entry
+
+
+def test_late_delivery_model_determination_without_tool_calls_enforces_carrier_tracking():
+    """AC: When model attempts to determine late_delivery claim without calling tool, mandate enforces query_carrier_tracking."""
+    order = {
+        "order_id": "ORD-1005",
+        "order_amount": 199.99,
+        "delivery_status": "in_transit",
+        "purchase_date": "2026-09-18",
+    }
+    # Model returns determination directly without any tool calls
+    premature_output = PolicyCheckerOutput(
+        policy_status="pass",
+        passed_rules=["refund_window_days", "eligible_delivery_statuses", "max_order_amount"],
+        failed_rules=[],
+        policy_reasoning="Claim approved based on customer claim text.",
+    )
+    mock_llm = make_mock_llm(premature_output)
+
+    result = check_policy(category="late_delivery", order=order, llm=mock_llm)
+
+    # Mandate must have executed query_carrier_tracking as enforced fallback
+    assert len(result.tool_calls) == 1
+    carrier_call = result.tool_calls[0]
+    assert carrier_call["tool_name"] == "query_carrier_tracking"
+    assert carrier_call["tool_input"]["tracking_number"] == "TRK-1005"
+    assert carrier_call["tool_output"]["found"] is True
+    assert carrier_call["tool_output"]["delivery_status"] == "in_transit"
+    assert "duration" in carrier_call
+    assert "timestamp" in carrier_call
+
+
+def test_late_delivery_explicit_and_fallback_tracking_numbers():
+    """AC: Verify explicit tracking numbers (UPS 1Z...) and fallback numbers (TRK-1005 for ORD-1005) are passed to query_carrier_tracking."""
+    from app.agents.policy_checker import resolve_tracking_info
+
+    # 1. Explicit tracking number and carrier resolution
+    order_explicit = {
+        "order_id": "ORD-1005",
+        "tracking_number": "1Z9999999999999999",
+        "carrier": "UPS",
+    }
+    trk_exp, carrier_exp = resolve_tracking_info(order_explicit)
+    assert trk_exp == "1Z9999999999999999"
+    assert carrier_exp == "UPS"
+
+    # Verify execution with explicit tracking number
+    dummy_out = PolicyCheckerOutput(
+        policy_status="pass",
+        passed_rules=["refund_window_days"],
+        failed_rules=[],
+        policy_reasoning="Order approved.",
+    )
+    mock_llm_1 = make_mock_llm(dummy_out)
+    result_explicit = check_policy(category="late_delivery", order=order_explicit, llm=mock_llm_1)
+    assert len(result_explicit.tool_calls) == 1
+    assert result_explicit.tool_calls[0]["tool_input"]["tracking_number"] == "1Z9999999999999999"
+    assert result_explicit.tool_calls[0]["tool_input"]["carrier"] == "UPS"
+    assert result_explicit.tool_calls[0]["tool_output"]["found"] is True
+    assert result_explicit.tool_calls[0]["tool_output"]["carrier"] == "UPS"
+
+    # 2. Fallback tracking number resolution (TRK-<order_id_digits>)
+    order_fallback = {
+        "order_id": "ORD-1005",
+        "carrier": "FedEx",
+    }
+    trk_fb, carrier_fb = resolve_tracking_info(order_fallback)
+    assert trk_fb == "TRK-1005"
+    assert carrier_fb == "FedEx"
+
+    mock_llm_2 = make_mock_llm(dummy_out)
+    result_fallback = check_policy(category="late_delivery", order=order_fallback, llm=mock_llm_2)
+    assert len(result_fallback.tool_calls) == 1
+    assert result_fallback.tool_calls[0]["tool_input"]["tracking_number"] == "TRK-1005"
+    assert result_fallback.tool_calls[0]["tool_input"]["carrier"] == "FedEx"
+
+
+def test_late_delivery_tc05_scenario_in_transit_executes_carrier_tool():
+    """AC: Verify TC-05 scenario (ORD-1005, in_transit) executes query_carrier_tracking and records tool call in tool_calls."""
+    # TC-05: Standing Desk Converter ($199.99, purchased 2026-09-18, in_transit)
+    order = {
+        "order_id": "ORD-1005",
+        "item": "Standing Desk Converter",
+        "purchase_date": "2026-09-18",
+        "delivery_date": None,
+        "order_amount": 199.99,
+        "delivery_status": "in_transit",
+    }
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{
+            "name": "query_carrier_tracking",
+            "args": {"tracking_number": "TRK-1005"},
+            "id": "call_trk_tc05",
+        }],
+    )
+    synthesis_msg = AIMessage(
+        content=json.dumps({
+            "policy_status": "pass",
+            "passed_rules": ["refund_window_days", "eligible_delivery_statuses", "max_order_amount"],
+            "failed_rules": [],
+            "policy_reasoning": "Carrier tracking confirmed shipment is delayed in transit past expected delivery date.",
+        })
+    )
+    mock_llm = MagicMock()
+    bound_mock = MagicMock()
+    bound_mock.invoke.side_effect = [tool_call_msg, synthesis_msg]
+    mock_llm.bind_tools.return_value = bound_mock
+
+    result = check_policy(
+        category="late_delivery",
+        order=order,
+        llm=mock_llm,
+        customer_request_text="Item was purchased on Sep 18 and has still not arrived.",
+    )
+
+    assert result.policy_status == "pass"
+    assert len(result.tool_calls) == 1
+    audit = result.tool_calls[0]
+    assert audit["tool_name"] == "query_carrier_tracking"
+    assert audit["tool_call_id"] == "call_trk_tc05"
+    assert audit["tool_output"]["found"] is True
+    assert audit["tool_output"]["delivery_status"] == "in_transit"
+    assert "tracking" in result.policy_reasoning.lower() or "transit" in result.policy_reasoning.lower()
+
+
+def test_late_delivery_carrier_tracking_failure_yields_ambiguous():
+    """AC: Verify that carrier tracking failure (found=False) yields policy_status='ambiguous' with attempt in tool_calls."""
+    order = {
+        "order_id": "ORD-1005",
+        "tracking_number": "FX-000000000",  # non-existent tracking number
+        "order_amount": 199.99,
+        "delivery_status": "in_transit",
+    }
+    # Even if model attempts to pass, unverified carrier tracking must force ambiguous
+    pass_output = PolicyCheckerOutput(
+        policy_status="pass",
+        passed_rules=["refund_window_days"],
+        failed_rules=[],
+        policy_reasoning="Assumed late based on customer statement.",
+    )
+    mock_llm = make_mock_llm(pass_output)
+
+    result = check_policy(category="late_delivery", order=order, llm=mock_llm)
+
+    assert result.policy_status == "ambiguous"
+    assert len(result.tool_calls) == 1
+    carrier_call = result.tool_calls[0]
+    assert carrier_call["tool_output"]["found"] is False
+    assert "unverified carrier transit status" in result.policy_reasoning.lower()
+
+
+def test_late_delivery_carrier_tool_error_yields_ambiguous():
+    """AC: Verify that carrier tool exception or error yields policy_status='ambiguous' with error in tool_calls."""
+    from langchain_core.tools import tool
+
+    @tool("query_carrier_tracking")
+    def erroring_carrier_tool(tracking_number: str, carrier: str | None = None) -> dict:
+        """Simulate a carrier tracking tool failure."""
+        raise RuntimeError("Carrier tracking API gateway timeout 504")
+
+    order = {
+        "order_id": "ORD-1005",
+        "order_amount": 199.99,
+        "delivery_status": "in_transit",
+    }
+    pass_output = PolicyCheckerOutput(
+        policy_status="pass",
+        passed_rules=["refund_window_days"],
+        failed_rules=[],
+        policy_reasoning="Preliminary approval.",
+    )
+    mock_llm = make_mock_llm(pass_output)
+
+    result = check_policy(
+        category="late_delivery",
+        order=order,
+        llm=mock_llm,
+        tools=[erroring_carrier_tool],
+    )
+
+    assert result.policy_status == "ambiguous"
+    assert len(result.tool_calls) == 1
+    carrier_call = result.tool_calls[0]
+    assert "error" in carrier_call["tool_output"]
+    assert "Carrier tracking API gateway timeout 504" in carrier_call["tool_output"]["error"]
+    assert "unverified carrier transit status" in result.policy_reasoning.lower()
+
 
 
 

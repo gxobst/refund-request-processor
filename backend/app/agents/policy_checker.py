@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import time
 from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -23,6 +24,9 @@ You have access to the following verification tools:
 - query_payment_transaction: Use this tool to look up Stripe charge status, dispute state, and refund eligibility for an order.
 
 When evaluating requests requiring external verification (such as late deliveries, missing order data, or ambiguous claims), call the appropriate tools to gather evidence before making a final determination.
+
+MANDATORY TOOL USAGE: For any late delivery claim or delivery delay dispute, you MUST invoke the query_carrier_tracking tool with the order's tracking number and carrier before making a determination. Do not assume transit status from order dates alone without verifying carrier tracking events.
+MANDATORY CARRIER TRACKING: For any late delivery claim or transit delay dispute, you MUST invoke the `query_carrier_tracking` tool with the order tracking number and carrier before making a determination. Do not infer or assume transit events or delivery dates without verifying carrier tracking events via `query_carrier_tracking`.
 
 MANDATORY DUAL TOOL VERIFICATION FOR HIGH-VALUE ORDERS:
 For any high-value order (order_amount >= 400.0) or orders flagged as high-value, you MUST invoke BOTH query_carrier_tracking and query_payment_transaction before concluding with policy_status: "pass". You are strictly forbidden from approving or returning policy_status: "pass" for high-value orders without executing both verification tools.
@@ -349,6 +353,35 @@ def detect_product_mismatch(ordered_item: str, customer_text: str) -> tuple[bool
     return False, None
 
 
+def resolve_tracking_info(order: dict[str, Any]) -> tuple[str, str]:
+    """Resolve carrier tracking number and carrier name from order details.
+
+    Extracts explicit tracking_number (or trackingNumber, tracking) and carrier
+    from order attributes (e.g. UPS 1Z9999999999999999), falling back to
+    TRK-<order_id_digits> (e.g. TRK-1005 for ORD-1005). Carrier defaults to order
+    carrier or 'UPS'.
+    """
+    raw_tracking = (
+        order.get("tracking_number")
+        or order.get("trackingNumber")
+        or order.get("tracking")
+    )
+    carrier = order.get("carrier") or "UPS"
+
+    if raw_tracking and str(raw_tracking).strip():
+        tracking_number = str(raw_tracking).strip()
+    else:
+        order_id = str(order.get("order_id") or "").strip()
+        digits_match = re.search(r"\d+", order_id)
+        if digits_match:
+            tracking_number = f"TRK-{digits_match.group(0)}"
+        elif order_id:
+            tracking_number = f"TRK-{order_id}"
+        else:
+            tracking_number = ""
+
+    return tracking_number, str(carrier).strip()
+
 
 def _extract_text(content: Any) -> str:
     """Extract plain text from model message content (handling str or block lists)."""
@@ -671,20 +704,6 @@ def check_policy(
             tool_calls=[],
         )
 
-    def _finalize_result(output: PolicyCheckerOutput) -> PolicyCheckerOutput:
-        if (
-            category in ("damaged", "wrong_item")
-            and "max_order_amount" in eval_result.failed_rules
-            and output.policy_status != "fail"
-        ):
-            output.policy_status = "ambiguous"
-            output.failed_rules = ["max_order_amount"]
-            output.policy_reasoning = (
-                eval_result.details
-                or "Order amount exceeds maximum policy threshold; requires supervisor review."
-            )
-        return output
-
     # 2. Deterministic Fail Bypass
     # Clear-cut fail on hard constraints (e.g. expired refund window, ineligible delivery status)
     # regardless of category or evidence presence.
@@ -792,6 +811,35 @@ def check_policy(
             "If multimodal inspection determines the photo is blurry, corrupted, unrecognizable, or inconclusive, conclude policy_status: 'ambiguous' and failed_rules: ['wrong_item_verification']."
         )
 
+    late_delivery_mandate = ""
+    is_late_delivery_claim = (
+        category == "late_delivery"
+        or (
+            customer_request_text
+            and any(
+                phrase in customer_request_text.lower()
+                for phrase in [
+                    "late delivery",
+                    "delayed delivery",
+                    "delivery delay",
+                    "package delayed",
+                    "still in transit",
+                    "transit delay",
+                    "not delivered yet",
+                    "hasn't arrived",
+                    "has not arrived",
+                ]
+            )
+        )
+    )
+    if is_late_delivery_claim:
+        resolved_trk, resolved_carrier = resolve_tracking_info(order)
+        late_delivery_mandate = (
+            f"\nLate Delivery Mandate: For any late delivery claim or delivery delay dispute, you MUST invoke the 'query_carrier_tracking' tool "
+            f"with tracking_number='{resolved_trk}' and carrier='{resolved_carrier}' before making a determination. "
+            "Do not infer or assume transit events or delivery dates without verifying carrier tracking events via 'query_carrier_tracking'."
+        )
+
     spatial_guidance = (
         build_image_spatial_context(evidence)
         if (image_blocks and evidence)
@@ -800,7 +848,7 @@ def check_policy(
     spatial_block = f"\n\n{spatial_guidance}" if spatial_guidance else ""
 
     human_text = f"""Category: {category}
-Order Details: {order}{customer_line}{high_value_mandate}{wrong_item_mandate}
+Order Details: {order}{customer_line}{high_value_mandate}{wrong_item_mandate}{late_delivery_mandate}
 Deterministic Findings: {eval_result.details}
 Policy Rule: {rule_repr}{spatial_block}
 
@@ -815,6 +863,97 @@ Analyze the situation and provide your determination:"""
         SystemMessage(content=POLICY_CHECKER_SYSTEM_PROMPT),
         HumanMessage(content=human_content),
     ]
+
+    def _ensure_carrier_tracking() -> dict[str, Any] | None:
+        """Enforce carrier tracking execution if late delivery claim and tool not yet called."""
+        if not is_late_delivery_claim:
+            return None
+        if "query_carrier_tracking" not in tool_map and tools is not None:
+            return None
+        if "query_carrier_tracking" in executed_tool_names:
+            for call in executed_tool_calls:
+                if call.get("tool_name") == "query_carrier_tracking":
+                    return call.get("tool_output")
+            return None
+
+        trk_num, carrier_name = resolve_tracking_info(order)
+        carrier_tool = tool_map.get("query_carrier_tracking") or query_carrier_tracking
+        call_id = f"call_carrier_mandate_{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+        t0 = time.perf_counter()
+        try:
+            if hasattr(carrier_tool, "invoke"):
+                raw_res = carrier_tool.invoke({"tracking_number": trk_num, "carrier": carrier_name})
+            elif isinstance(carrier_tool, dict):
+                raw_res = carrier_tool
+            elif callable(carrier_tool):
+                try:
+                    raw_res = carrier_tool(tracking_number=trk_num, carrier=carrier_name)
+                except TypeError:
+                    raw_res = carrier_tool(tracking_number=trk_num)
+            else:
+                raw_res = query_carrier_tracking(tracking_number=trk_num, carrier=carrier_name)
+            tool_output = raw_res
+        except Exception as e:
+            tool_output = {"error": f"Tool execution error: {str(e)}", "found": False}
+        t_duration = round(time.perf_counter() - t0, 4)
+
+        audit_entry = {
+            "tool_name": "query_carrier_tracking",
+            "tool_call_id": call_id,
+            "tool_input": {"tracking_number": trk_num, "carrier": carrier_name},
+            "tool_output": tool_output,
+            "duration": t_duration,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        executed_tool_calls.append(audit_entry)
+        executed_tool_names.add("query_carrier_tracking")
+        return tool_output
+
+    def _finalize_result(output: PolicyCheckerOutput) -> PolicyCheckerOutput:
+        if (
+            category in ("damaged", "wrong_item")
+            and "max_order_amount" in eval_result.failed_rules
+            and output.policy_status != "fail"
+        ):
+            output.policy_status = "ambiguous"
+            output.failed_rules = ["max_order_amount"]
+            output.policy_reasoning = (
+                eval_result.details
+                or "Order amount exceeds maximum policy threshold; requires supervisor review."
+            )
+
+        if output.policy_reasoning.startswith("External verification failed:"):
+            output.tool_calls = executed_tool_calls
+            return output
+
+        carrier_res = _ensure_carrier_tracking()
+        if is_late_delivery_claim and carrier_res is not None:
+            if not carrier_res.get("found") or carrier_res.get("error"):
+                output.policy_status = "ambiguous"
+                err_detail = (
+                    carrier_res.get("error")
+                    or f"Tracking number '{carrier_res.get('tracking_number')}' not found."
+                )
+                carrier_msg = (
+                    f"Carrier tracking could not verify transit events ({err_detail}). "
+                    "Unverified carrier transit status requires supervisor review."
+                )
+                if output.policy_reasoning and output.policy_reasoning != eval_result.details:
+                    output.policy_reasoning = f"{output.policy_reasoning.rstrip('. ')}. {carrier_msg}"
+                else:
+                    output.policy_reasoning = carrier_msg
+            else:
+                carrier_status = carrier_res.get("delivery_status", "in_transit")
+                events = carrier_res.get("events") or []
+                latest_desc = events[-1].get("description", "") if events else ""
+                if not output.policy_reasoning or output.policy_reasoning == eval_result.details:
+                    event_note = f" Latest event: {latest_desc}" if latest_desc else ""
+                    output.policy_reasoning = (
+                        f"Carrier tracking confirmed shipment status is '{carrier_status}'.{event_note}"
+                    )
+
+        output.tool_calls = executed_tool_calls
+        return output
 
     try:
         # Multi-turn tool execution loop
@@ -856,6 +995,7 @@ Analyze the situation and provide your determination:"""
                     else:
                         args = raw_args
 
+                    t_start = time.perf_counter()
                     if name in tool_map:
                         try:
                             tool = tool_map[name]
@@ -875,12 +1015,14 @@ Analyze the situation and provide your determination:"""
                             "error": f"Tool '{name}' not found. Available tools: {list(tool_map.keys())}"
                         }
                         content = json.dumps(tool_output)
+                    t_duration = round(time.perf_counter() - t_start, 4)
 
                     audit_entry = {
                         "tool_name": name,
                         "tool_call_id": call_id,
                         "tool_input": args,
                         "tool_output": tool_output,
+                        "duration": t_duration,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                     }
                     executed_tool_calls.append(audit_entry)
