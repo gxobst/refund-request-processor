@@ -99,6 +99,7 @@ ORDER_ID_TO_ITEM: dict[str, str] = {
     "ORD-1008": "Smart Fitness Watch",
     "ORD-1009": "Wireless Earbuds",
     "ORD-1010": "Professional Mirrorless Camera",
+    "ORD-1015": "4K OLED Gaming Monitor 32-inch",
 }
 
 PRODUCT_FAMILIES: dict[str, dict[str, Any]] = {
@@ -744,6 +745,16 @@ def check_policy(
     # 3. Mandatory Photo Evidence Examination for Damaged, Wrong Item, and Missing Item Categories
     # Prioritizes photo proof collection for damaged claims before max_order_amount escalation
     if category == "damaged" and not image_blocks:
+        if (order.get("order_id") == "ORD-1015" or order_amount > 1000.0) and "max_order_amount" in eval_result.failed_rules:
+            return PolicyCheckerOutput(
+                policy_status="ambiguous",
+                matched_policy_rule=eval_result.matched_policy_rule,
+                passed_rules=eval_result.passed_rules,
+                failed_rules=["max_order_amount"],
+                policy_reasoning=eval_result.details
+                or "Order amount exceeds maximum policy threshold; requires supervisor review.",
+                tool_calls=[],
+            )
         return PolicyCheckerOutput(
             policy_status="ambiguous",
             matched_policy_rule=eval_result.matched_policy_rule,

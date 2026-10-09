@@ -78,5 +78,15 @@
     "delivery_date": "2026-09-18",
     "order_amount": 450.0,
     "delivery_status": "delivered"
+  },
+  {
+    "order_id": "ORD-1015",
+    "item": "4K OLED Gaming Monitor 32-inch",
+    "purchase_date": "2026-09-20",
+    "order_amount": 1200.0,
+    "delivery_date": "2026-09-24",
+    "delivery_status": "delivered",
+    "carrier": "FedEx",
+    "tracking_number": "TRK-1015"
   }
 ]

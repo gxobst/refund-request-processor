@@ -178,6 +178,16 @@ def test_query_carrier_tracking_trk_1010():
     assert result["proof_of_delivery_photo_available"] is True
 
 
+def test_query_carrier_tracking_trk_1015():
+    """Verify query_carrier_tracking('TRK-1015') returns found=True, carrier='FedEx', delivery_status='delivered', and proof_of_delivery_photo_available=True."""
+    result = query_carrier_tracking("TRK-1015")
+    assert result["found"] is True
+    assert result["tracking_number"] == "TRK-1015"
+    assert result["carrier"] == "FedEx"
+    assert result["delivery_status"] == "delivered"
+    assert result["proof_of_delivery_photo_available"] is True
+
+
 def test_query_carrier_tracking_ups_tracking_number():
     """Verify query_carrier_tracking('1Z9999999999999999') returns found=True, carrier='UPS', and delivery_status='in_transit'."""
     result = query_carrier_tracking("1Z9999999999999999")

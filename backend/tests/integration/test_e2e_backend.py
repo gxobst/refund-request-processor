@@ -222,10 +222,10 @@ def test_seed_orders_data_verification(mock_dynamo_resource: MockDynamoResource)
         table_name="mock-orders", dynamodb_resource=mock_dynamo_resource
     )
 
-    # Assert: verify count matches mock_orders.json (10 orders)
-    assert seeded_count == 10
+    # Assert: verify count matches mock_orders.json (11 orders)
+    assert seeded_count == 11
     table = mock_dynamo_resource.Table("mock-orders")
-    assert len(table.items) == 10
+    assert len(table.items) == 11
 
     # Verify retrieval and structure of key records
     ord_1001 = table.items.get("ORD-1001")
@@ -269,6 +269,14 @@ def test_seed_orders_data_verification(mock_dynamo_resource: MockDynamoResource)
     assert ord_1010["order_amount"] == Decimal("450.0")
     assert ord_1010["delivery_status"] == "delivered"
     assert ord_1010["delivery_date"] == "2026-09-18"
+
+    ord_1015 = table.items.get("ORD-1015")
+    assert ord_1015 is not None
+    assert ord_1015["order_id"] == "ORD-1015"
+    assert ord_1015["item"] == "4K OLED Gaming Monitor 32-inch"
+    assert ord_1015["order_amount"] == Decimal("1200.0")
+    assert ord_1015["delivery_status"] == "delivered"
+    assert ord_1015["delivery_date"] == "2026-09-24"
 
 
 @pytest.mark.asyncio
@@ -1048,6 +1056,67 @@ async def test_e2e_reviewer_proof_request_and_clarification_resumption(
         assert resumed_record["clarification_response"] == clarify_payload["response_text"]
         assert len(resumed_record["evidence"]) == 1
         assert resumed_record["evidence"][0]["filename"] == "cracked_screen.png"
+
+    app.dependency_overrides.pop(get_evidence_storage_service, None)
+
+
+@pytest.mark.asyncio
+async def test_e2e_tc15_standalone_supervisor_proof_request_ord_1015(
+    mock_repo: RefundRepository, tmp_path: Path
+):
+    """TC-15: Standalone end-to-end integration test verifying ORD-1015 damaged claim escalates deterministically and supervisor requests proof."""
+    storage_service = EvidenceStorageService(local_dir=tmp_path, storage_backend="local")
+    app.dependency_overrides[get_evidence_storage_service] = lambda: storage_service
+
+    payload = {
+        "order_id": "ORD-1015",
+        "customer_request_text": "The monitor arrived with severe screen cracks and flickering, request full refund",
+    }
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Step 1: Submit new refund intake for ORD-1015 without image attachments
+        post_res = await client.post("/v1/refunds", json=payload)
+        assert post_res.status_code == 202
+        refund_id = post_res.json()["refund_id"]
+
+        # Step 2: Poll status until deterministic escalation to status="escalated" with decision="escalate"
+        escalated_record = await poll_until_not_pending(client, refund_id)
+        assert escalated_record["status"] == "escalated"
+        assert escalated_record["decision"] == "escalate"
+        assert escalated_record["refund_amount"] == 1200.0
+        assert escalated_record["order_id"] == "ORD-1015"
+
+        # Step 3: Supervisor requests customer proof via POST /v1/refunds/{refund_id}/request-proof
+        proof_payload = {
+            "proof_prompt": "Please upload high-resolution photos of the cracked screen and the outer packaging box.",
+            "customer_name": "Marcus Vance",
+        }
+        proof_res = await client.post(
+            f"/v1/refunds/{refund_id}/request-proof",
+            json=proof_payload,
+            headers={"X-User-Role": "supervisor"},
+        )
+        assert proof_res.status_code == 200
+        proof_data = proof_res.json()
+
+        # Step 4: Verify status transitions to awaiting_clarification with decision=None
+        assert proof_data["status"] == "awaiting_clarification"
+        assert proof_data["decision"] is None
+        assert proof_data["clarification_prompt"] == proof_payload["proof_prompt"]
+
+        # Step 5: Verify generated proof email draft contains prompt and customer name
+        assert "Marcus Vance" in proof_data["clarification_email_text"]
+        assert "ORD-1015" in proof_data["clarification_email_text"]
+        assert proof_payload["proof_prompt"] in proof_data["clarification_email_text"]
+
+        # Step 6: Verify turn logged in clarification_history
+        assert proof_data["clarification_count"] >= 1
+        history = proof_data["clarification_history"]
+        assert len(history) >= 1
+        latest_cycle = history[-1]
+        assert latest_cycle["prompt"] == proof_payload["proof_prompt"]
+        assert latest_cycle["response"] is None
 
     app.dependency_overrides.pop(get_evidence_storage_service, None)
 

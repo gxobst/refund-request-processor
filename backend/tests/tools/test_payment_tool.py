@@ -87,6 +87,16 @@ def test_query_payment_transaction_ord_1010():
     assert result["refund_eligibility"] is True
 
 
+def test_query_payment_transaction_ord_1015():
+    """Verify querying ORD-1015 returns found=True, charge_amount == 1200.0, charge_status == 'succeeded', and refund_eligibility is True."""
+    result = query_payment_transaction("ORD-1015")
+    assert result["found"] is True
+    assert result["order_id"] == "ORD-1015"
+    assert result["charge_amount"] == 1200.0
+    assert result["charge_status"] == "succeeded"
+    assert result["refund_eligibility"] is True
+
+
 def test_query_payment_transaction_disputed_order():
     """AC 1207: Verify query_payment_transaction returns refund_eligibility=False and dispute_status=under_review for disputed order."""
     # Arrange

@@ -301,6 +301,28 @@ MOCK_CARRIER_REGISTRY: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    "TRK-1015": {
+        "tracking_number": "TRK-1015",
+        "carrier": "FedEx",
+        "delivery_status": "delivered",
+        "delivery_date": "2026-09-24 14:15:00",
+        "delivery_address": "888 Grand Ave, Los Angeles, CA 90017",
+        "proof_of_delivery_photo_available": True,
+        "events": [
+            {
+                "timestamp": "2026-09-22 09:00:00",
+                "location": "Memphis, TN",
+                "status": "picked_up",
+                "description": "Package received by carrier at sorting facility.",
+            },
+            {
+                "timestamp": "2026-09-24 14:15:00",
+                "location": "Los Angeles, CA",
+                "status": "delivered",
+                "description": "Package delivered to front porch. Signature and photo captured.",
+            },
+        ],
+    },
 }
 
 

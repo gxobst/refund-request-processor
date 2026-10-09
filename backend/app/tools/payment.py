@@ -139,6 +139,16 @@ MOCK_PAYMENT_REGISTRY: dict[str, dict[str, Any]] = {
         "dispute_status": "none",
         "refund_eligibility": True,
     },
+    "ORD-1015": {
+        "order_id": "ORD-1015",
+        "transaction_id": "ch_3N8xYz1015015",
+        "charge_status": "succeeded",
+        "payment_method": "credit_card",
+        "charge_amount": 1200.00,
+        "currency": "usd",
+        "dispute_status": "none",
+        "refund_eligibility": True,
+    },
 }
 
 
