@@ -8,6 +8,8 @@ import {
   Download,
   Loader2,
   CheckCircle,
+  Search,
+  X,
 } from 'lucide-react'
 import { listRefunds, createBulkExportJob, pollBulkExportJob } from '@/services/refundService'
 import {
@@ -216,6 +218,28 @@ export function RefundQueueTable({
   const [isScheduledExportsOpen, setIsScheduledExportsOpen] = React.useState(false)
   const exportDropdownRef = React.useRef<HTMLDivElement>(null)
 
+  // Search state
+  const [searchQuery, setSearchQuery] = React.useState('')
+  const searchInputRef = React.useRef<HTMLInputElement>(null)
+
+  // Real-time client-side filtered refunds
+  const filteredRefunds = React.useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    if (!query) return refunds
+
+    return refunds.filter((record) => {
+      const refundId = getRefundId(record).toLowerCase()
+      const orderId = (record.orderId || (record as Record<string, unknown>).order_id as string || '').toLowerCase()
+      const customerText = getCustomerRequestText(record).toLowerCase()
+
+      return (
+        refundId.includes(query) ||
+        orderId.includes(query) ||
+        customerText.includes(query)
+      )
+    })
+  }, [refunds, searchQuery])
+
   // Row selection state
   const [selectedRowIds, setSelectedRowIds] = React.useState<Set<string>>(new Set())
   const selectAllRef = React.useRef<HTMLInputElement>(null)
@@ -240,26 +264,38 @@ export function RefundQueueTable({
 
   // Filtered selected refunds and counts
   const selectedRefunds = React.useMemo(() => {
-    return refunds.filter((r) => selectedRowIds.has(getRefundId(r)))
-  }, [refunds, selectedRowIds])
+    return filteredRefunds.filter((r) => selectedRowIds.has(getRefundId(r)))
+  }, [filteredRefunds, selectedRowIds])
 
   const selectedCount = selectedRefunds.length
-  const allVisibleSelected = refunds.length > 0 && selectedCount === refunds.length
+  const visibleSelectedCount = selectedCount
+  const allVisibleSelected =
+    filteredRefunds.length > 0 && visibleSelectedCount === filteredRefunds.length
 
   // Set indeterminate state on select-all checkbox
   React.useEffect(() => {
     if (selectAllRef.current) {
       selectAllRef.current.indeterminate =
-        selectedCount > 0 && selectedCount < refunds.length
+        visibleSelectedCount > 0 && visibleSelectedCount < filteredRefunds.length
     }
-  }, [selectedCount, refunds.length])
+  }, [visibleSelectedCount, filteredRefunds.length])
 
   const handleToggleSelectAll = () => {
     if (allVisibleSelected) {
-      setSelectedRowIds(new Set())
+      setSelectedRowIds((prev) => {
+        const next = new Set(prev)
+        filteredRefunds.forEach((r) => next.delete(getRefundId(r)))
+        return next
+      })
     } else {
-      const allIds = new Set(refunds.map((r) => getRefundId(r)).filter(Boolean))
-      setSelectedRowIds(allIds)
+      setSelectedRowIds((prev) => {
+        const next = new Set(prev)
+        filteredRefunds.forEach((r) => {
+          const id = getRefundId(r)
+          if (id) next.add(id)
+        })
+        return next
+      })
     }
   }
 
@@ -279,10 +315,10 @@ export function RefundQueueTable({
     setSelectedRowIds(new Set())
   }
 
-  // Subset of records to export: selected rows if any selected, otherwise all rows
+  // Subset of records to export: selected rows if any selected, otherwise visible/filtered rows
   const recordsToExport = React.useMemo(() => {
-    return selectedCount > 0 ? selectedRefunds : refunds
-  }, [selectedCount, selectedRefunds, refunds])
+    return selectedCount > 0 ? selectedRefunds : filteredRefunds
+  }, [selectedCount, selectedRefunds, filteredRefunds])
 
   React.useEffect(() => {
     if (!isExportOpen) return
@@ -381,13 +417,13 @@ export function RefundQueueTable({
       )}
       data-testid="refund-queue-table-container"
     >
-      {/* Table Toolbar: Status Filter Tabs & Live Status */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 bg-slate-50/50 px-4 py-3 gap-3">
+      {/* Table Toolbar: Status Filter Tabs, Search & Actions */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between border-b border-slate-200 bg-slate-50/50 px-4 py-3 gap-3">
         {/* Filter Tabs */}
         <div
           role="tablist"
           aria-label="Filter refund requests by status"
-          className="flex items-center space-x-1 overflow-x-auto no-scrollbar"
+          className="flex items-center space-x-1 overflow-x-auto no-scrollbar flex-shrink-0"
         >
           {STATUS_TABS.map((tab) => {
             const isActive = activeTab === tab.id
@@ -417,7 +453,7 @@ export function RefundQueueTable({
                       isActive ? 'bg-slate-800 text-slate-200' : 'bg-slate-200 text-slate-700'
                     )}
                   >
-                    {refunds.length}
+                    {searchQuery.trim() ? `${filteredRefunds.length} / ${refunds.length}` : refunds.length}
                   </span>
                 )}
               </button>
@@ -425,103 +461,153 @@ export function RefundQueueTable({
           })}
         </div>
 
-        {/* Polling Indicator & Manual Refresh Trigger */}
-        <div className="flex items-center space-x-3 self-end sm:self-auto">
-          {selectedCount > 0 && (
-            <div className="flex items-center space-x-2 border-r border-slate-200 pr-3 mr-1">
-              <span
-                data-testid="selected-count-badge"
-                className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800 border border-slate-200"
-              >
-                {selectedCount} selected
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid="clear-selection-button"
-                onClick={handleClearSelection}
-                className="h-7 px-2 text-xs text-slate-500 hover:text-slate-900"
-              >
-                Clear Selection
-              </Button>
+        {/* Search Bar & Action Controls */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          {/* Real-time Search Input */}
+          <div className="flex items-center space-x-2">
+            <div className="relative w-full sm:w-64 md:w-72">
+              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2.5">
+                <Search className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </div>
+              <input
+                ref={searchInputRef}
+                type="text"
+                data-testid="queue-search-input"
+                aria-label="Search refund requests"
+                placeholder="Search by Order ID, Refund ID, or customer text..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setSearchQuery('')
+                  }
+                }}
+                className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder-slate-400 focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500"
+              />
+              {Boolean(searchQuery) && (
+                <button
+                  type="button"
+                  data-testid="clear-search-button"
+                  aria-label="Clear search"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setSearchQuery('')
+                    searchInputRef.current?.focus()
+                  }}
+                  className="absolute inset-y-0 right-0 flex items-center pr-2.5 text-slate-400 hover:text-slate-600 focus:outline-none"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
             </div>
-          )}
-
-          <div
-            data-testid="table-polling-indicator"
-            className="flex items-center space-x-1.5 text-xs text-slate-600 font-medium"
-          >
-            {sseConnected ? (
-              <>
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                </span>
-                <span className="text-emerald-700 font-semibold">Live - SSE connected</span>
-              </>
-            ) : isPollingActive ? (
-              <>
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-sky-500" />
-                </span>
-                <span className="text-sky-700 font-semibold">Live - polling every 3s</span>
-              </>
-            ) : (
-              <>
-                <span className="h-2 w-2 rounded-full bg-slate-300" />
-                <span className="text-slate-500">Idle</span>
-              </>
+            {Boolean(searchQuery.trim()) && (
+              <span
+                data-testid="search-match-counter"
+                className="text-xs text-slate-500 whitespace-nowrap"
+              >
+                {filteredRefunds.length} of {refunds.length}
+              </span>
             )}
           </div>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => refetch()}
-            disabled={isFetching}
-            aria-label="Refresh table"
-            className="h-8 px-2 text-slate-600 hover:text-slate-900"
-          >
-            <RefreshCw
-              className={cn('h-3.5 w-3.5 mr-1.5', isFetching && 'animate-spin')}
-              aria-hidden="true"
-            />
-            <span>Refresh</span>
-          </Button>
-
-          {/* Bulk Export Button */}
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="bulk-export-button"
-            disabled={bulkExportState.status === 'pending' || bulkExportState.status === 'processing'}
-            onClick={() => handleBulkExport('csv')}
-            className="h-8 px-2.5 text-slate-600 hover:text-slate-900 border-slate-300"
-          >
-            {bulkExportState.status === 'pending' || bulkExportState.status === 'processing' ? (
-              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Download className="h-3.5 w-3.5 mr-1.5" aria-hidden="true" />
+          {/* Polling Indicator & Manual Refresh Trigger */}
+          <div className="flex items-center space-x-3 self-end sm:self-auto flex-wrap gap-y-2">
+            {selectedCount > 0 && (
+              <div className="flex items-center space-x-2 border-r border-slate-200 pr-3 mr-1">
+                <span
+                  data-testid="selected-count-badge"
+                  className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800 border border-slate-200"
+                >
+                  {selectedCount} selected
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="clear-selection-button"
+                  onClick={handleClearSelection}
+                  className="h-7 px-2 text-xs text-slate-500 hover:text-slate-900"
+                >
+                  Clear Selection
+                </Button>
+              </div>
             )}
-            <span>Bulk Export</span>
-          </Button>
 
-          {/* Export Dropdown Trigger & Menu */}
-          <div className="relative inline-block text-left" ref={exportDropdownRef}>
+            <div
+              data-testid="table-polling-indicator"
+              className="flex items-center space-x-1.5 text-xs text-slate-600 font-medium"
+            >
+              {sseConnected ? (
+                <>
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                  </span>
+                  <span className="text-emerald-700 font-semibold">Live - SSE connected</span>
+                </>
+              ) : isPollingActive ? (
+                <>
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-sky-500" />
+                  </span>
+                  <span className="text-sky-700 font-semibold">Live - polling every 3s</span>
+                </>
+              ) : (
+                <>
+                  <span className="h-2 w-2 rounded-full bg-slate-300" />
+                  <span className="text-slate-500">Idle</span>
+                </>
+              )}
+            </div>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => refetch()}
+              disabled={isFetching}
+              aria-label="Refresh table"
+              className="h-8 px-2 text-slate-600 hover:text-slate-900"
+            >
+              <RefreshCw
+                className={cn('h-3.5 w-3.5 mr-1.5', isFetching && 'animate-spin')}
+                aria-hidden="true"
+              />
+              <span>Refresh</span>
+            </Button>
+
+            {/* Bulk Export Button */}
             <Button
               variant="outline"
               size="sm"
-              data-testid="export-dropdown-button"
-              aria-haspopup="true"
-              aria-expanded={isExportOpen}
-              disabled={refunds.length === 0}
-              title={refunds.length === 0 ? 'No refund requests to export' : undefined}
-              onClick={() => setIsExportOpen((prev) => !prev)}
+              data-testid="bulk-export-button"
+              disabled={bulkExportState.status === 'pending' || bulkExportState.status === 'processing'}
+              onClick={() => handleBulkExport('csv')}
               className="h-8 px-2.5 text-slate-600 hover:text-slate-900 border-slate-300"
             >
-              <Download className="h-3.5 w-3.5 mr-1.5" aria-hidden="true" />
-              <span>Export</span>
+              {bulkExportState.status === 'pending' || bulkExportState.status === 'processing' ? (
+                <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="h-3.5 w-3.5 mr-1.5" aria-hidden="true" />
+              )}
+              <span>Bulk Export</span>
+            </Button>
+
+            {/* Export Dropdown Trigger & Menu */}
+            <div className="relative inline-block text-left" ref={exportDropdownRef}>
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="export-dropdown-button"
+                aria-haspopup="true"
+                aria-expanded={isExportOpen}
+                disabled={recordsToExport.length === 0}
+                title={recordsToExport.length === 0 ? 'No refund requests to export' : undefined}
+                onClick={() => setIsExportOpen((prev) => !prev)}
+                className="h-8 px-2.5 text-slate-600 hover:text-slate-900 border-slate-300"
+              >
+                <Download className="h-3.5 w-3.5 mr-1.5" aria-hidden="true" />
+                <span>Export</span>
             </Button>
 
             {isExportOpen && (
@@ -603,6 +689,7 @@ export function RefundQueueTable({
           </div>
         </div>
       </div>
+    </div>
 
       {/* Bulk Export Status Banner */}
       {bulkExportState.status !== 'idle' && (
@@ -694,7 +781,7 @@ export function RefundQueueTable({
                   aria-label="Select all rows"
                   checked={allVisibleSelected}
                   onChange={handleToggleSelectAll}
-                  disabled={isLoading || refunds.length === 0}
+                  disabled={isLoading || filteredRefunds.length === 0}
                   className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </th>
@@ -764,9 +851,41 @@ export function RefundQueueTable({
                   </div>
                 </td>
               </tr>
+            ) : filteredRefunds.length === 0 ? (
+              // Search Empty State
+              <tr>
+                <td colSpan={9} className="py-12 text-center">
+                  <div
+                    data-testid="search-empty-state"
+                    className="flex flex-col items-center justify-center space-y-3 text-slate-500"
+                  >
+                    <Search className="h-8 w-8 text-slate-400 stroke-1" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-slate-700">
+                        No refund requests match your search
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        No results found for &ldquo;{searchQuery}&rdquo;. Try adjusting your keywords.
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      data-testid="search-empty-clear-button"
+                      onClick={() => {
+                        setSearchQuery('')
+                        searchInputRef.current?.focus()
+                      }}
+                      className="h-8 px-3 text-xs text-slate-700 hover:text-slate-900 border-slate-300"
+                    >
+                      Clear search
+                    </Button>
+                  </div>
+                </td>
+              </tr>
             ) : (
               // Table Rows
-              refunds.map((record) => {
+              filteredRefunds.map((record) => {
                 const refundId = getRefundId(record)
                 const orderId = getOrderId(record)
                 const customerText = getCustomerRequestText(record)

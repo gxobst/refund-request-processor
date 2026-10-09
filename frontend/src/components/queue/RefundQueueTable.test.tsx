@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RefundQueueTable } from './RefundQueueTable'
 import * as refundService from '@/services/refundService'
+import * as exportUtils from '@/utils/exportUtils'
 import type { RefundRecord } from '@/types/api'
 
 vi.mock('@/services/refundService', () => ({
@@ -401,4 +402,219 @@ describe('RefundQueueTable component', () => {
     expect(selectAllCheckbox.checked).toBe(false)
     expect(selectAllCheckbox.indeterminate).toBe(false)
   })
+
+  it('filters records in real-time by Order ID (case-insensitive)', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+      expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('queue-search-input')
+    expect(searchInput).toHaveAttribute('placeholder', 'Search by Order ID, Refund ID, or customer text...')
+    expect(searchInput).toHaveAttribute('aria-label', 'Search refund requests')
+
+    // Type lowercase order id
+    fireEvent.change(searchInput, { target: { value: 'ord-1001' } })
+
+    expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    expect(screen.queryByText('ORD-1002')).not.toBeInTheDocument()
+
+    // Type order 1002 uppercase
+    fireEvent.change(searchInput, { target: { value: 'ORD-1002' } })
+
+    expect(screen.queryByText('ORD-1001')).not.toBeInTheDocument()
+    expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+  })
+
+  it('filters records in real-time by Refund ID (case-insensitive)', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+      expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('queue-search-input')
+
+    // Search by ref-001 uppercase
+    fireEvent.change(searchInput, { target: { value: 'REF-001' } })
+
+    expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    expect(screen.queryByText('ORD-1002')).not.toBeInTheDocument()
+
+    // Search by ref-002 lowercase
+    fireEvent.change(searchInput, { target: { value: 'ref-002' } })
+
+    expect(screen.queryByText('ORD-1001')).not.toBeInTheDocument()
+    expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+  })
+
+  it('filters records by keywords found in customer request text', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+      expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('queue-search-input')
+
+    // Search keyword "broken"
+    fireEvent.change(searchInput, { target: { value: 'broken' } })
+
+    expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    expect(screen.queryByText('ORD-1002')).not.toBeInTheDocument()
+
+    // Search keyword "ELECTRONICS"
+    fireEvent.change(searchInput, { target: { value: 'ELECTRONICS' } })
+
+    expect(screen.queryByText('ORD-1001')).not.toBeInTheDocument()
+    expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+  })
+
+  it('displays clear button when query is non-empty, and clicking it clears search and refocuses input', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('queue-search-input')
+    expect(screen.queryByTestId('clear-search-button')).not.toBeInTheDocument()
+
+    // Type query
+    fireEvent.change(searchInput, { target: { value: 'ORD-1001' } })
+    expect(screen.getByTestId('clear-search-button')).toBeInTheDocument()
+    expect(screen.queryByText('ORD-1002')).not.toBeInTheDocument()
+
+    // Click clear button
+    const clearButton = screen.getByTestId('clear-search-button')
+    fireEvent.click(clearButton)
+
+    expect(searchInput).toHaveValue('')
+    expect(screen.queryByTestId('clear-search-button')).not.toBeInTheDocument()
+    expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+  })
+
+  it('pressing Escape key inside search input clears query and restores filtered records', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('queue-search-input')
+    fireEvent.change(searchInput, { target: { value: 'ORD-1001' } })
+    expect(screen.queryByText('ORD-1002')).not.toBeInTheDocument()
+
+    fireEvent.keyDown(searchInput, { key: 'Escape', code: 'Escape' })
+
+    expect(searchInput).toHaveValue('')
+    expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+  })
+
+  it('renders dedicated search empty state when query does not match, and clear button restores list', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('queue-search-input')
+    fireEvent.change(searchInput, { target: { value: 'nonexistent-query' } })
+
+    expect(screen.queryByText('ORD-1001')).not.toBeInTheDocument()
+    expect(screen.queryByText('ORD-1002')).not.toBeInTheDocument()
+
+    const searchEmptyState = screen.getByTestId('search-empty-state')
+    expect(searchEmptyState).toBeInTheDocument()
+    expect(screen.getByText(/no refund requests match your search/i)).toBeInTheDocument()
+    expect(screen.queryByTestId('empty-state')).not.toBeInTheDocument()
+
+    // Click empty state "Clear search" button
+    const clearBtn = screen.getByTestId('search-empty-clear-button')
+    fireEvent.click(clearBtn)
+
+    expect(screen.queryByTestId('search-empty-state')).not.toBeInTheDocument()
+    expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    expect(screen.getByText('ORD-1002')).toBeInTheDocument()
+  })
+
+  it('distinguishes between empty queue and no search matches', async () => {
+    // Empty queue from server
+    vi.mocked(refundService.listRefunds).mockResolvedValue([])
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('empty-state')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('search-empty-state')).not.toBeInTheDocument()
+  })
+
+  it('updates search match counter and active tab count badge when search query is applied', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const tabBadge = screen.getByTestId('tab-count-all')
+    expect(tabBadge).toHaveTextContent('2')
+    expect(screen.queryByTestId('search-match-counter')).not.toBeInTheDocument()
+
+    const searchInput = screen.getByTestId('queue-search-input')
+    fireEvent.change(searchInput, { target: { value: 'ORD-1001' } })
+
+    expect(tabBadge).toHaveTextContent('1 / 2')
+    expect(screen.getByTestId('search-match-counter')).toHaveTextContent('1 of 2')
+  })
+
+  it('exports only search-filtered matching records when exporting without explicit selection', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+    const downloadSpy = vi.spyOn(exportUtils, 'downloadExportFile').mockImplementation(() => {})
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('queue-search-input')
+    fireEvent.change(searchInput, { target: { value: 'ORD-1001' } })
+
+    // Open export dropdown
+    const exportButton = screen.getByTestId('export-dropdown-button')
+    fireEvent.click(exportButton)
+
+    // Click Export as CSV
+    const csvButton = screen.getByTestId('export-csv-button')
+    fireEvent.click(csvButton)
+
+    expect(downloadSpy).toHaveBeenCalledTimes(1)
+    const [content] = downloadSpy.mock.calls[0]
+    expect(content).toContain('ORD-1001')
+    expect(content).not.toContain('ORD-1002')
+
+    downloadSpy.mockRestore()
+  })
 })
+
