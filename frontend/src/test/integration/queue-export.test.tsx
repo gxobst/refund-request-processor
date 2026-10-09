@@ -197,4 +197,122 @@ describe('Refund Queue Export Integration Tests', () => {
     expect(Array.isArray(parsed)).toBe(true)
     expect(parsed.every((r: { status: string }) => r.status === 'pending')).toBe(true)
   })
+
+  it('exporting as CSV with specific rows selected exports only the selected rows into the generated CSV file', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('*/v1/refunds', () => {
+        return HttpResponse.json(mockRefunds)
+      })
+    )
+
+    renderRefundQueueTable('all')
+
+    await screen.findByText('ORD-1001')
+
+    // Select row 1 (ORD-1001 / ref-101)
+    const row1Checkbox = screen.getByTestId('row-select-checkbox-ref-101')
+    await user.click(row1Checkbox)
+
+    expect(screen.getByTestId('selected-count-badge')).toHaveTextContent('1 selected')
+
+    // Open export dropdown
+    const exportButton = screen.getByTestId('export-dropdown-button')
+    await user.click(exportButton)
+
+    // Option should indicate selective export
+    const csvButton = screen.getByTestId('export-csv-button')
+    expect(csvButton).toHaveTextContent('Export Selected as CSV (1)')
+
+    // Click CSV export
+    await user.click(csvButton)
+
+    // Download should be called with only selected row
+    expect(downloadSpy).toHaveBeenCalledTimes(1)
+    const [content, filename, mimeType] = downloadSpy.mock.calls[0]
+    expect(mimeType).toContain('text/csv')
+    expect(filename).toMatch(/^refunds-all-\d{8}-\d{6}\.csv$/)
+
+    // Should include ORD-1001 and not ORD-1002
+    expect(content).toContain('ORD-1001')
+    expect(content).not.toContain('ORD-1002')
+  })
+
+  it('exporting as JSON with specific rows selected exports only the selected rows into the generated JSON file', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('*/v1/refunds', () => {
+        return HttpResponse.json(mockRefunds)
+      })
+    )
+
+    renderRefundQueueTable('all')
+
+    await screen.findByText('ORD-1001')
+
+    // Select row 2 (ORD-1002 / ref-102)
+    const row2Checkbox = screen.getByTestId('row-select-checkbox-ref-102')
+    await user.click(row2Checkbox)
+
+    expect(screen.getByTestId('selected-count-badge')).toHaveTextContent('1 selected')
+
+    // Open export dropdown
+    const exportButton = screen.getByTestId('export-dropdown-button')
+    await user.click(exportButton)
+
+    // Option should indicate selective export
+    const jsonButton = screen.getByTestId('export-json-button')
+    expect(jsonButton).toHaveTextContent('Export Selected as JSON (1)')
+
+    // Click JSON export
+    await user.click(jsonButton)
+
+    // Download should be called with only selected row
+    expect(downloadSpy).toHaveBeenCalledTimes(1)
+    const [content] = downloadSpy.mock.calls[0]
+
+    const parsed = JSON.parse(content as string)
+    expect(Array.isArray(parsed)).toBe(true)
+    expect(parsed).toHaveLength(1)
+    const record = parsed[0]
+    const orderId = record.orderId || record.order_id
+    expect(orderId).toBe('ORD-1002')
+  })
+
+  it('opening Customize Export modal while rows are selected passes selected records subset to the modal', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('*/v1/refunds', () => {
+        return HttpResponse.json(mockRefunds)
+      })
+    )
+
+    renderRefundQueueTable('all')
+
+    await screen.findByText('ORD-1001')
+
+    // Select row 1 (ORD-1001 / ref-101)
+    const row1Checkbox = screen.getByTestId('row-select-checkbox-ref-101')
+    await user.click(row1Checkbox)
+
+    // Open export dropdown and click Customize Export...
+    const exportButton = screen.getByTestId('export-dropdown-button')
+    await user.click(exportButton)
+
+    const customizeMenuItem = screen.getByTestId('customize-export-menu-item')
+    await user.click(customizeMenuItem)
+
+    // Modal should be open
+    const modal = await screen.findByTestId('export-customization-modal')
+    expect(modal).toBeInTheDocument()
+
+    // Export CSV from modal
+    const modalCsvBtn = screen.getByTestId('modal-export-csv')
+    await user.click(modalCsvBtn)
+
+    expect(downloadSpy).toHaveBeenCalledTimes(1)
+    const [content] = downloadSpy.mock.calls[0]
+    expect(content).toContain('ORD-1001')
+    expect(content).not.toContain('ORD-1002')
+  })
 })

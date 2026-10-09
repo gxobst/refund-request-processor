@@ -254,4 +254,151 @@ describe('RefundQueueTable component', () => {
       screen.getByText(/no refund requests found in this view/i)
     ).toBeInTheDocument()
   })
+
+  it('disables select-all checkbox when queue is loading or empty', async () => {
+    // 1. Loading state
+    vi.mocked(refundService.listRefunds).mockReturnValue(new Promise(() => {}))
+    const { unmount } = renderWithClient(<RefundQueueTable />)
+
+    const loadingSelectAll = screen.getByTestId('select-all-checkbox') as HTMLInputElement
+    expect(loadingSelectAll).toBeDisabled()
+    unmount()
+
+    // 2. Empty state
+    vi.mocked(refundService.listRefunds).mockResolvedValue([])
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('empty-state')).toBeInTheDocument()
+    })
+    const emptySelectAll = screen.getByTestId('select-all-checkbox') as HTMLInputElement
+    expect(emptySelectAll).toBeDisabled()
+  })
+
+  it('toggles individual row selection and updates selected count badge and clear button', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    // Initially no selection
+    expect(screen.queryByTestId('selected-count-badge')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('clear-selection-button')).not.toBeInTheDocument()
+
+    const row1Checkbox = screen.getByTestId('row-select-checkbox-ref-001') as HTMLInputElement
+    const row2Checkbox = screen.getByTestId('row-select-checkbox-ref-002') as HTMLInputElement
+    expect(row1Checkbox.checked).toBe(false)
+    expect(row2Checkbox.checked).toBe(false)
+
+    // Select row 1
+    fireEvent.click(row1Checkbox)
+    expect(row1Checkbox.checked).toBe(true)
+
+    const badge = screen.getByTestId('selected-count-badge')
+    expect(badge).toHaveTextContent('1 selected')
+    expect(screen.getByTestId('clear-selection-button')).toBeInTheDocument()
+
+    // Select row 2
+    fireEvent.click(row2Checkbox)
+    expect(row2Checkbox.checked).toBe(true)
+    expect(screen.getByTestId('selected-count-badge')).toHaveTextContent('2 selected')
+
+    // Deselect row 1
+    fireEvent.click(row1Checkbox)
+    expect(row1Checkbox.checked).toBe(false)
+    expect(screen.getByTestId('selected-count-badge')).toHaveTextContent('1 selected')
+
+    // Click Clear Selection button
+    const clearButton = screen.getByTestId('clear-selection-button')
+    fireEvent.click(clearButton)
+
+    expect(screen.queryByTestId('selected-count-badge')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('clear-selection-button')).not.toBeInTheDocument()
+    expect(row2Checkbox.checked).toBe(false)
+  })
+
+  it('header select-all toggles all visible rows and correctly handles indeterminate state', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const selectAllCheckbox = screen.getByTestId('select-all-checkbox') as HTMLInputElement
+    const row1Checkbox = screen.getByTestId('row-select-checkbox-ref-001') as HTMLInputElement
+    const row2Checkbox = screen.getByTestId('row-select-checkbox-ref-002') as HTMLInputElement
+
+    expect(selectAllCheckbox.checked).toBe(false)
+    expect(selectAllCheckbox.indeterminate).toBe(false)
+
+    // Select 1 row: header should become indeterminate
+    fireEvent.click(row1Checkbox)
+    expect(selectAllCheckbox.checked).toBe(false)
+    expect(selectAllCheckbox.indeterminate).toBe(true)
+
+    // Clicking header checkbox when indeterminate selects all rows
+    fireEvent.click(selectAllCheckbox)
+    expect(selectAllCheckbox.checked).toBe(true)
+    expect(selectAllCheckbox.indeterminate).toBe(false)
+    expect(row1Checkbox.checked).toBe(true)
+    expect(row2Checkbox.checked).toBe(true)
+    expect(screen.getByTestId('selected-count-badge')).toHaveTextContent('2 selected')
+
+    // Clicking header checkbox when all rows are selected deselects all rows
+    fireEvent.click(selectAllCheckbox)
+    expect(selectAllCheckbox.checked).toBe(false)
+    expect(selectAllCheckbox.indeterminate).toBe(false)
+    expect(row1Checkbox.checked).toBe(false)
+    expect(row2Checkbox.checked).toBe(false)
+    expect(screen.queryByTestId('selected-count-badge')).not.toBeInTheDocument()
+  })
+
+  it('isolates event propagation when clicking row selection checkbox (does not trigger onSelectRefund)', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+    const onSelectRefund = vi.fn()
+
+    renderWithClient(<RefundQueueTable onSelectRefund={onSelectRefund} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const rowCheckbox = screen.getByTestId('row-select-checkbox-ref-001')
+    fireEvent.click(rowCheckbox)
+
+    // Checkbox toggled, but onSelectRefund was not triggered
+    expect(onSelectRefund).not.toHaveBeenCalled()
+  })
+
+  it('resets selection state when switching between status tabs', async () => {
+    vi.mocked(refundService.listRefunds).mockResolvedValue(mockRefunds)
+
+    renderWithClient(<RefundQueueTable />)
+
+    await waitFor(() => {
+      expect(screen.getByText('ORD-1001')).toBeInTheDocument()
+    })
+
+    const rowCheckbox = screen.getByTestId('row-select-checkbox-ref-001') as HTMLInputElement
+    fireEvent.click(rowCheckbox)
+    expect(rowCheckbox.checked).toBe(true)
+    expect(screen.getByTestId('selected-count-badge')).toHaveTextContent('1 selected')
+
+    // Switch to Completed tab
+    const completedTab = screen.getByRole('tab', { name: /completed/i })
+    fireEvent.click(completedTab)
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('selected-count-badge')).not.toBeInTheDocument()
+    })
+
+    const selectAllCheckbox = screen.getByTestId('select-all-checkbox') as HTMLInputElement
+    expect(selectAllCheckbox.checked).toBe(false)
+    expect(selectAllCheckbox.indeterminate).toBe(false)
+  })
 })

@@ -216,6 +216,74 @@ export function RefundQueueTable({
   const [isScheduledExportsOpen, setIsScheduledExportsOpen] = React.useState(false)
   const exportDropdownRef = React.useRef<HTMLDivElement>(null)
 
+  // Row selection state
+  const [selectedRowIds, setSelectedRowIds] = React.useState<Set<string>>(new Set())
+  const selectAllRef = React.useRef<HTMLInputElement>(null)
+
+  // Clear selection on tab change
+  React.useEffect(() => {
+    setSelectedRowIds(new Set())
+  }, [activeTab])
+
+  // Prune any stale selected IDs when refunds dataset updates
+  React.useEffect(() => {
+    setSelectedRowIds((prev) => {
+      if (prev.size === 0) return prev
+      const currentIds = new Set(refunds.map((r) => getRefundId(r)).filter(Boolean))
+      const valid = new Set([...prev].filter((id) => currentIds.has(id)))
+      if (valid.size !== prev.size) {
+        return valid
+      }
+      return prev
+    })
+  }, [refunds])
+
+  // Filtered selected refunds and counts
+  const selectedRefunds = React.useMemo(() => {
+    return refunds.filter((r) => selectedRowIds.has(getRefundId(r)))
+  }, [refunds, selectedRowIds])
+
+  const selectedCount = selectedRefunds.length
+  const allVisibleSelected = refunds.length > 0 && selectedCount === refunds.length
+
+  // Set indeterminate state on select-all checkbox
+  React.useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate =
+        selectedCount > 0 && selectedCount < refunds.length
+    }
+  }, [selectedCount, refunds.length])
+
+  const handleToggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedRowIds(new Set())
+    } else {
+      const allIds = new Set(refunds.map((r) => getRefundId(r)).filter(Boolean))
+      setSelectedRowIds(allIds)
+    }
+  }
+
+  const handleToggleRow = (refundId: string) => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(refundId)) {
+        next.delete(refundId)
+      } else {
+        next.add(refundId)
+      }
+      return next
+    })
+  }
+
+  const handleClearSelection = () => {
+    setSelectedRowIds(new Set())
+  }
+
+  // Subset of records to export: selected rows if any selected, otherwise all rows
+  const recordsToExport = React.useMemo(() => {
+    return selectedCount > 0 ? selectedRefunds : refunds
+  }, [selectedCount, selectedRefunds, refunds])
+
   React.useEffect(() => {
     if (!isExportOpen) return
 
@@ -245,7 +313,7 @@ export function RefundQueueTable({
   const handleExportCsv = () => {
     const statusParam = activeTab === 'all' ? 'all' : (currentTabConfig.statusFilter || activeTab)
     const filename = generateExportFilename('csv', statusParam)
-    const content = serializeToCsv(refunds)
+    const content = serializeToCsv(recordsToExport)
     downloadExportFile(content, filename, 'text/csv; charset=utf-8')
     setIsExportOpen(false)
   }
@@ -253,7 +321,7 @@ export function RefundQueueTable({
   const handleExportJson = () => {
     const statusParam = activeTab === 'all' ? 'all' : (currentTabConfig.statusFilter || activeTab)
     const filename = generateExportFilename('json', statusParam)
-    const content = serializeToJson(refunds)
+    const content = serializeToJson(recordsToExport)
     downloadExportFile(content, filename, 'application/json')
     setIsExportOpen(false)
   }
@@ -359,6 +427,26 @@ export function RefundQueueTable({
 
         {/* Polling Indicator & Manual Refresh Trigger */}
         <div className="flex items-center space-x-3 self-end sm:self-auto">
+          {selectedCount > 0 && (
+            <div className="flex items-center space-x-2 border-r border-slate-200 pr-3 mr-1">
+              <span
+                data-testid="selected-count-badge"
+                className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800 border border-slate-200"
+              >
+                {selectedCount} selected
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="clear-selection-button"
+                onClick={handleClearSelection}
+                className="h-7 px-2 text-xs text-slate-500 hover:text-slate-900"
+              >
+                Clear Selection
+              </Button>
+            </div>
+          )}
+
           <div
             data-testid="table-polling-indicator"
             className="flex items-center space-x-1.5 text-xs text-slate-600 font-medium"
@@ -450,7 +538,7 @@ export function RefundQueueTable({
                   onClick={handleExportCsv}
                   className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors flex items-center"
                 >
-                  Export as CSV
+                  {selectedCount > 0 ? `Export Selected as CSV (${selectedCount})` : 'Export as CSV'}
                 </button>
                 <button
                   type="button"
@@ -459,7 +547,7 @@ export function RefundQueueTable({
                   onClick={handleExportJson}
                   className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors flex items-center"
                 >
-                  Export as JSON
+                  {selectedCount > 0 ? `Export Selected as JSON (${selectedCount})` : 'Export as JSON'}
                 </button>
                 <button
                   type="button"
@@ -598,6 +686,18 @@ export function RefundQueueTable({
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500 uppercase tracking-wider select-none">
+              <th scope="col" className="py-2.5 px-3 w-10 text-center">
+                <input
+                  ref={selectAllRef}
+                  type="checkbox"
+                  data-testid="select-all-checkbox"
+                  aria-label="Select all rows"
+                  checked={allVisibleSelected}
+                  onChange={handleToggleSelectAll}
+                  disabled={isLoading || refunds.length === 0}
+                  className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </th>
               <th scope="col" className="py-2.5 px-3 w-28">Order ID</th>
               <th scope="col" className="py-2.5 px-3 min-w-[200px]">Customer Request</th>
               <th scope="col" className="py-2.5 px-3 w-28">Category</th>
@@ -617,6 +717,9 @@ export function RefundQueueTable({
                   data-testid="skeleton-row"
                   className="animate-pulse"
                 >
+                  <td className="py-3 px-3 text-center">
+                    <div className="h-4 w-4 bg-slate-200 rounded mx-auto" />
+                  </td>
                   <td className="py-3 px-3">
                     <div className="h-4 bg-slate-200 rounded w-16" />
                   </td>
@@ -646,7 +749,7 @@ export function RefundQueueTable({
             ) : refunds.length === 0 ? (
               // Empty State
               <tr>
-                <td colSpan={8} className="py-12 text-center">
+                <td colSpan={9} className="py-12 text-center">
                   <div
                     data-testid="empty-state"
                     className="flex flex-col items-center justify-center space-y-2 text-slate-500"
@@ -673,6 +776,7 @@ export function RefundQueueTable({
                 const confidence = getConfidenceScore(record)
                 const createdAt = getCreatedAt(record)
                 const escalated = isEscalated(record)
+                const isSelected = selectedRowIds.has(refundId)
 
                 return (
                   <tr
@@ -681,10 +785,30 @@ export function RefundQueueTable({
                     data-refund-id={refundId}
                     className={cn(
                       'transition-colors hover:bg-slate-50/70',
+                      isSelected && 'bg-slate-50/90',
                       escalated &&
                         'bg-amber-50/40 hover:bg-amber-50/60 border-l-4 border-l-amber-400'
                     )}
                   >
+                    {/* Row Select Checkbox */}
+                    <td
+                      className="py-2.5 px-3 w-10 text-center"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid={`row-select-checkbox-${refundId}`}
+                        aria-label={`Select refund ${refundId}`}
+                        checked={isSelected}
+                        onChange={(e) => {
+                          e.stopPropagation()
+                          handleToggleRow(refundId)
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500 cursor-pointer"
+                      />
+                    </td>
+
                     {/* Order ID */}
                     <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
                       {orderId}
@@ -750,7 +874,7 @@ export function RefundQueueTable({
       <ExportCustomizationModal
         isOpen={isCustomizeExportOpen}
         onClose={() => setIsCustomizeExportOpen(false)}
-        records={refunds}
+        records={recordsToExport}
         statusFilter={activeTab === 'all' ? 'all' : (currentTabConfig.statusFilter || activeTab)}
       />
 
