@@ -224,6 +224,8 @@ describe('API Types Contract and Compatibility', () => {
       contentType: 'image/jpeg',
       sizeBytes: 20480,
       url: '/static/evidence/clean.jpg',
+      thumbnailUrl: '/static/evidence/clean_thumb.jpg',
+      thumbnail_url: '/static/evidence/clean_thumb.jpg',
       createdAt: '2026-10-06T12:00:00Z',
       scanStatus: 'clean',
       scannedAt: '2026-10-06T12:00:05Z',
@@ -245,8 +247,11 @@ describe('API Types Contract and Compatibility', () => {
 
     expect(cleanItem.scanStatus).toBe('clean')
     expect(cleanItem.threatName).toBeUndefined()
+    expect(cleanItem.thumbnailUrl).toBe('/static/evidence/clean_thumb.jpg')
+    expect(cleanItem.thumbnail_url).toBe('/static/evidence/clean_thumb.jpg')
     expect(infectedItem.scanStatus).toBe('infected')
     expect(infectedItem.threatName).toBe('Win32.Eicar.TestFile')
+    expect(infectedItem.thumbnailUrl).toBeUndefined()
   })
 
   it('validates tiered approval limits, monetary amounts, and escalation decision types', () => {

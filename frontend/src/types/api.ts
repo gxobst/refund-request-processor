@@ -31,6 +31,8 @@ export type EvidenceItem = components['schemas']['EvidenceItem'] & {
   scanned_at?: string
   threatName?: string
   threat_name?: string
+  thumbnailUrl?: string
+  thumbnail_url?: string
 }
 export type ClarificationTurn = Partial<components['schemas']['ClarificationTurn']> & {
   cycle?: number

@@ -17,6 +17,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/lib/utils'
 import type { EvidenceItem } from '@/types/api'
+import { buildUrl } from '@/services/apiClient'
 
 export interface EvidenceGalleryProps {
   evidence?: EvidenceItem[] | null
@@ -31,6 +32,10 @@ interface NormalizedEvidence {
   contentType: string
   sizeBytes: number
   url: string
+  thumbnailUrl?: string
+  thumbnail_url?: string
+  storageKey?: string
+  storage_key?: string
   createdAt?: string
   scanStatus: 'clean' | 'pending' | 'infected'
   scannedAt?: string
@@ -43,6 +48,29 @@ export function formatFileSize(bytes?: number | null): string {
   const i = Math.floor(Math.log(bytes) / Math.log(1024))
   const size = (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)
   return `${size} ${units[i]}`
+}
+
+/**
+ * Resolves an evidence image URL or storage key into an absolute URL.
+ *
+ * - Returns '' for null, undefined, or empty/whitespace input.
+ * - Preserves absolute schemes ('http://', 'https://'), data URIs ('data:'), and blob URLs ('blob:') intact.
+ * - Resolves relative paths starting with '/' via buildUrl(path).
+ * - Resolves relative paths not starting with '/' (e.g. storage keys) via buildUrl('/' + path).
+ */
+export function resolveImageUrl(url: string | null | undefined): string {
+  if (!url || typeof url !== 'string') {
+    return ''
+  }
+  const trimmed = url.trim()
+  if (!trimmed) {
+    return ''
+  }
+  if (/^(https?:\/\/|data:|blob:)/i.test(trimmed)) {
+    return url
+  }
+  const relativePath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return buildUrl(relativePath)
 }
 
 function normalizeEvidenceItem(item: EvidenceItem, index: number): NormalizedEvidence {
@@ -61,7 +89,17 @@ function normalizeEvidenceItem(item: EvidenceItem, index: number): NormalizedEvi
       : typeof rec.size_bytes === 'number'
       ? rec.size_bytes
       : 0
-  const url = item.url || (rec.storage_key as string) || ''
+  const storageKey =
+    item.storageKey ||
+    (rec.storage_key as string) ||
+    (rec.storageKey as string) ||
+    undefined
+  const url = item.url || storageKey || ''
+  const thumbnailUrl =
+    item.thumbnailUrl ||
+    (rec.thumbnail_url as string) ||
+    (rec.thumbnailUrl as string) ||
+    undefined
   const createdAt = item.createdAt || (rec.created_at as string) || undefined
 
   const rawStatus =
@@ -91,6 +129,10 @@ function normalizeEvidenceItem(item: EvidenceItem, index: number): NormalizedEvi
     contentType,
     sizeBytes,
     url,
+    thumbnailUrl,
+    thumbnail_url: thumbnailUrl,
+    storageKey,
+    storage_key: storageKey,
     createdAt,
     scanStatus,
     scannedAt,
@@ -166,6 +208,13 @@ export function EvidenceGallery({
         {normalizedList.map((item) => {
           const isBroken = failedImages[item.id]
           const isInfected = item.scanStatus === 'infected'
+          const thumbCandidate =
+            item.thumbnailUrl ||
+            item.thumbnail_url ||
+            item.url ||
+            item.storage_key ||
+            item.storageKey
+          const thumbnailSrc = resolveImageUrl(thumbCandidate)
 
           return (
             <div
@@ -200,20 +249,22 @@ export function EvidenceGallery({
                     <span className="text-xs font-semibold text-red-700">Preview Blocked</span>
                     <span className="text-[10px] text-red-500">Security Threat Detected</span>
                   </div>
-                ) : isBroken ? (
+                ) : isBroken || !thumbnailSrc ? (
                   <div
-                    data-testid="image-fallback"
+                    data-testid="evidence-load-error"
                     className="flex h-full w-full flex-col items-center justify-center bg-slate-100 p-2 text-center text-slate-400"
                   >
-                    <ImageOff className="h-6 w-6 mb-1 text-slate-400 stroke-1" />
-                    <span className="text-[11px] font-medium text-slate-500">
-                      Preview unavailable
-                    </span>
+                    <div data-testid="image-fallback" className="flex flex-col items-center justify-center">
+                      <ImageOff className="h-6 w-6 mb-1 text-slate-400 stroke-1" />
+                      <span className="text-[11px] font-medium text-slate-500">
+                        Preview unavailable
+                      </span>
+                    </div>
                   </div>
                 ) : (
                   <>
                     <img
-                      src={item.url}
+                      src={thumbnailSrc}
                       alt={item.filename}
                       onError={() => handleImageError(item.id)}
                       className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
@@ -295,65 +346,85 @@ export function EvidenceGallery({
       </div>
 
       {/* Accessible Click-to-Zoom Modal */}
-      {selectedItem && (
-        <Dialog
-          isOpen={Boolean(selectedItem)}
-          onClose={() => setSelectedItem(null)}
-          className="max-w-3xl w-full"
-        >
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold text-slate-900 truncate pr-6" title={selectedItem.filename}>
-              {selectedItem.filename}
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              {formatFileSize(selectedItem.sizeBytes)} • {selectedItem.contentType}
-            </DialogDescription>
-          </DialogHeader>
+      {selectedItem && (() => {
+        const modalImageUrl = resolveImageUrl(
+          selectedItem.url ||
+          selectedItem.storage_key ||
+          selectedItem.storageKey
+        )
+        const originalLinkUrl = resolveImageUrl(
+          selectedItem.url ||
+          selectedItem.storage_key ||
+          selectedItem.storageKey
+        )
+        const isModalBroken = failedImages[selectedItem.id] || !modalImageUrl
 
-          {/* Modal Enlarged Image Body */}
-          <div className="my-4 flex items-center justify-center overflow-hidden rounded-md bg-slate-950/5 p-2">
-            {failedImages[selectedItem.id] ? (
-              <div className="flex flex-col items-center justify-center p-12 text-slate-400">
-                <ImageOff className="h-12 w-12 mb-2 stroke-1" />
-                <p className="text-sm font-medium text-slate-600">Full image preview unavailable</p>
-                <p className="text-xs text-slate-400 mt-1">The image could not be loaded from storage.</p>
-              </div>
-            ) : (
-              <img
-                data-testid="zoom-modal-image"
-                src={selectedItem.url}
-                alt={selectedItem.filename}
-                className="max-h-[75vh] w-auto max-w-full rounded object-contain shadow-sm"
-              />
-            )}
-          </div>
+        return (
+          <Dialog
+            isOpen={Boolean(selectedItem)}
+            onClose={() => setSelectedItem(null)}
+            className="max-w-3xl w-full"
+          >
+            <DialogHeader>
+              <DialogTitle className="text-base font-semibold text-slate-900 truncate pr-6" title={selectedItem.filename}>
+                {selectedItem.filename}
+              </DialogTitle>
+              <DialogDescription className="text-xs text-slate-500">
+                {formatFileSize(selectedItem.sizeBytes)} • {selectedItem.contentType}
+              </DialogDescription>
+            </DialogHeader>
 
-          <DialogFooter className="mt-2 flex items-center justify-between sm:justify-between w-full">
-            {selectedItem.url ? (
-              <a
-                href={selectedItem.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="open-original-link"
-                className="inline-flex items-center text-xs font-medium text-sky-600 hover:text-sky-800 transition-colors"
+            {/* Modal Enlarged Image Body */}
+            <div className="my-4 flex items-center justify-center overflow-hidden rounded-md bg-slate-950/5 p-2">
+              {isModalBroken ? (
+                <div
+                  data-testid="evidence-load-error"
+                  className="flex flex-col items-center justify-center p-12 text-slate-400"
+                >
+                  <div data-testid="image-fallback" className="flex flex-col items-center justify-center">
+                    <ImageOff className="h-12 w-12 mb-2 stroke-1" />
+                    <p className="text-sm font-medium text-slate-600">Full image preview unavailable</p>
+                    <p className="text-xs text-slate-400 mt-1">The image could not be loaded from storage.</p>
+                  </div>
+                </div>
+              ) : (
+                <img
+                  data-testid="zoom-modal-image"
+                  src={modalImageUrl}
+                  alt={selectedItem.filename}
+                  onError={() => handleImageError(selectedItem.id)}
+                  className="max-h-[75vh] w-auto max-w-full rounded object-contain shadow-sm"
+                />
+              )}
+            </div>
+
+            <DialogFooter className="mt-2 flex items-center justify-between sm:justify-between w-full">
+              {originalLinkUrl ? (
+                <a
+                  href={originalLinkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="open-original-link"
+                  className="inline-flex items-center text-xs font-medium text-sky-600 hover:text-sky-800 transition-colors"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 mr-1" />
+                  Open original in new tab
+                </a>
+              ) : (
+                <span />
+              )}
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSelectedItem(null)}
               >
-                <ExternalLink className="h-3.5 w-3.5 mr-1" />
-                Open original in new tab
-              </a>
-            ) : (
-              <span />
-            )}
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setSelectedItem(null)}
-            >
-              Close
-            </Button>
-          </DialogFooter>
-        </Dialog>
-      )}
+                Close
+              </Button>
+            </DialogFooter>
+          </Dialog>
+        )
+      })()}
     </>
   )
 }
