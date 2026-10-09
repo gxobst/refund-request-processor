@@ -35,3 +35,8 @@ class PolicyCheckerOutput(BaseModel):
         default_factory=list,
         description="Chronological record of tool calls executed during policy checking.",
     )
+    clarification_prompt: str | None = Field(
+        default=None,
+        description="Optional clarification prompt requesting customer information or evidence.",
+    )
+

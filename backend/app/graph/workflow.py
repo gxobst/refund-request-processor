@@ -59,6 +59,9 @@ def route_policy_check(state: RefundWorkflowState) -> str:
     - When category == "wrong_item" and policy_status == "ambiguous" with
       "wrong_item_verification" in failed_rules:
       Returns 'clarification' if clarification_count < 2, else 'decision'.
+    - When category == "missing_item" and policy_status == "ambiguous" with
+      "missing_item_packaging_verification" in failed_rules:
+      Returns 'clarification' if clarification_count < 2, else 'decision'.
     - Otherwise returns 'decision'.
     """
     if state.get("missing_order_data"):
@@ -96,6 +99,11 @@ def route_policy_check(state: RefundWorkflowState) -> str:
         category == "wrong_item"
         and policy_status == "ambiguous"
         and "wrong_item_verification" in failed_rules
+        and not state.get("evidence")
+    ) or (
+        category == "missing_item"
+        and policy_status == "ambiguous"
+        and "missing_item_packaging_verification" in failed_rules
         and not state.get("evidence")
     ):
         count = state.get("clarification_count")

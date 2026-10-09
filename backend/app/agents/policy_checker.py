@@ -51,6 +51,11 @@ When evaluating wrong item claims (category: 'wrong_item') with attached photos,
 - If the photo depicts the correct ordered item matching order specifications, conclude policy_status: 'fail', failed_rules: ['wrong_item_verification'], with reasoning stating evidence refutes the claim by showing the correct item.
 - If the photo is blurry, corrupted, unrecognizable, or inconclusive, conclude policy_status: 'ambiguous', failed_rules: ['wrong_item_verification'], with reasoning indicating inconclusive photo evidence requiring human supervisor review.
 
+When evaluating missing item claims (category: 'missing_item'):
+- Missing item claims exceeding $200.00 require customer packaging photo evidence (such as photos of the delivered parcel box showing all sides, shipping labels, and any signs of tampering) or must be marked ambiguous / escalated. Unverified high-value missing contents must never be auto-approved without evidence.
+- If no packaging photo evidence is provided for missing item claims exceeding $200.00, conclude policy_status: 'ambiguous', failed_rules: ['missing_item_packaging_verification'], with reasoning explaining that unverified claims for items exceeding $200 require packaging evidence to prevent fraud.
+- If packaging photo evidence is attached, inspect the photos via multimodal Bedrock vision inspection to evaluate parcel tampering/integrity and packaging condition before approving.
+
 Return a structured output with:
 - policy_status: 'pass' (eligible), 'fail' (clearly ineligible), or 'ambiguous' (requires human review).
 - passed_rules: list of satisfied rule names.
@@ -686,12 +691,25 @@ def check_policy(
     # - late_delivery (requires external carrier verification)
     # - damaged category (unconditionally bypasses deterministic pass; requires mandatory photo evidence and multimodal inspection)
     # - wrong_item category (unconditionally bypasses deterministic pass; requires mandatory photo evidence)
+    # - missing_item category exceeding auto_approve_threshold (defaults to 200.0; requires customer packaging photo evidence)
     # - high-value orders (order_amount >= 400.0, requires dual external verification)
-    is_high_value = float(order.get("order_amount", 0.0) or 0.0) >= HIGH_VALUE_THRESHOLD
+    order_amount = float(order.get("order_amount", 0.0) or 0.0)
+    is_high_value = order_amount >= HIGH_VALUE_THRESHOLD
+
+    # Determine auto-approval threshold for missing_item claims
+    missing_item_threshold = 200.0
+    if eval_result.matched_policy_rule:
+        thresh = getattr(eval_result.matched_policy_rule, "auto_approve_threshold", None)
+        if thresh is None and isinstance(eval_result.matched_policy_rule, dict):
+            thresh = eval_result.matched_policy_rule.get("auto_approve_threshold")
+        if thresh is not None and float(thresh) > 0:
+            missing_item_threshold = float(thresh)
+
     should_bypass_pass = (
         category == "late_delivery"
         or category == "damaged"
         or category == "wrong_item"
+        or (category == "missing_item" and order_amount > missing_item_threshold)
         or is_high_value
     )
     if eval_result.status == "pass" and not should_bypass_pass:
@@ -723,7 +741,7 @@ def check_policy(
                 tool_calls=[],
             )
 
-    # 3. Mandatory Photo Evidence Examination for Damaged and Wrong Item Categories
+    # 3. Mandatory Photo Evidence Examination for Damaged, Wrong Item, and Missing Item Categories
     # Prioritizes photo proof collection for damaged claims before max_order_amount escalation
     if category == "damaged" and not image_blocks:
         return PolicyCheckerOutput(
@@ -745,10 +763,25 @@ def check_policy(
             tool_calls=[],
         )
 
+    if category == "missing_item" and order_amount > missing_item_threshold and not (image_blocks or evidence):
+        clarification_msg = (
+            "Please provide clear photos of the shipping packaging and parcel box showing all sides, "
+            "shipping labels, and any signs of tampering to verify your missing item claim."
+        )
+        return PolicyCheckerOutput(
+            policy_status="ambiguous",
+            matched_policy_rule=eval_result.matched_policy_rule,
+            passed_rules=eval_result.passed_rules,
+            failed_rules=["missing_item_packaging_verification"],
+            policy_reasoning="Unverified missing item claims exceeding $200.00 require packaging photo evidence to prevent fraud.",
+            tool_calls=[],
+            clarification_prompt=clarification_msg,
+        )
+
     # 4. Deterministic Supervisor Escalation for Order Amount Violations
     # Non-damaged categories exceeding max_order_amount escalate immediately without requesting photos
     if eval_result.status == "ambiguous" and eval_result.failed_rules == ["max_order_amount"]:
-        if category not in ("damaged", "wrong_item"):
+        if category not in ("damaged", "wrong_item", "missing_item"):
             return PolicyCheckerOutput(
                 policy_status="ambiguous",
                 matched_policy_rule=eval_result.matched_policy_rule,
@@ -811,6 +844,15 @@ def check_policy(
             "If multimodal inspection determines the photo is blurry, corrupted, unrecognizable, or inconclusive, conclude policy_status: 'ambiguous' and failed_rules: ['wrong_item_verification']."
         )
 
+    missing_item_mandate = ""
+    if category == "missing_item" and image_blocks:
+        missing_item_mandate = (
+            "\nMissing Item Packaging Inspection Mandate: The customer claims a missing item with order amount exceeding $200.00. "
+            "Inspect the attached photo(s) of the shipping packaging and parcel box showing all sides, shipping labels, and any signs of tampering to evaluate parcel tampering/integrity before approving. "
+            "If multimodal inspection verifies packaging condition and parcel tampering/integrity consistent with a missing item claim, conclude policy_status: 'pass' and failed_rules: []. "
+            "If multimodal inspection indicates parcel tampering cannot be verified or evidence is inconclusive, conclude policy_status: 'ambiguous' and failed_rules: ['missing_item_packaging_verification']."
+        )
+
     late_delivery_mandate = ""
     is_late_delivery_claim = (
         category == "late_delivery"
@@ -848,7 +890,7 @@ def check_policy(
     spatial_block = f"\n\n{spatial_guidance}" if spatial_guidance else ""
 
     human_text = f"""Category: {category}
-Order Details: {order}{customer_line}{high_value_mandate}{wrong_item_mandate}{late_delivery_mandate}
+Order Details: {order}{customer_line}{high_value_mandate}{wrong_item_mandate}{missing_item_mandate}{late_delivery_mandate}
 Deterministic Findings: {eval_result.details}
 Policy Rule: {rule_repr}{spatial_block}
 
@@ -1166,7 +1208,7 @@ def policy_checker_node(state: dict[str, Any]) -> dict[str, Any]:
     if hasattr(matched_rule, "model_dump"):
         matched_rule = matched_rule.model_dump()
 
-    return {
+    res = {
         "policy_status": output.policy_status,
         "matched_policy_rule": matched_rule,
         "policy_reasoning": output.policy_reasoning,
@@ -1174,4 +1216,7 @@ def policy_checker_node(state: dict[str, Any]) -> dict[str, Any]:
         "failed_rules": output.failed_rules,
         "tool_calls": output.tool_calls,
     }
+    if output.clarification_prompt is not None:
+        res["clarification_prompt"] = output.clarification_prompt
+    return res
 

@@ -22,6 +22,8 @@
   "missing_item": {
     "refund_window_days": 30,
     "eligible_delivery_statuses": ["delivered"],
-    "max_order_amount": 1000.0
+    "max_order_amount": 1000.0,
+    "auto_approve_threshold": 200.0,
+    "requires_proof": true
   }
 }

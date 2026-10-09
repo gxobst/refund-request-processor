@@ -559,6 +559,11 @@ def test_check_policy_invoking_payment_tool_records_tool_calls_audit():
         "order_id": "ORD-1001",
         "order_amount": 250.0,
     }
+    evidence = [{
+        "filename": "packaging.jpg",
+        "content_type": "image/jpeg",
+        "raw_bytes": b"\xff\xd8\xff\xe0" + b"\x00" * 30,
+    }]
     tool_call_msg = AIMessage(
         content="",
         tool_calls=[{
@@ -575,7 +580,7 @@ def test_check_policy_invoking_payment_tool_records_tool_calls_audit():
     )
     mock_llm = MockToolCallingLLM(responses=[tool_call_msg], final_output=expected_output)
 
-    result = check_policy(category="missing_item", order=order, llm=mock_llm)
+    result = check_policy(category="missing_item", order=order, llm=mock_llm, evidence=evidence)
 
     assert len(result.tool_calls) == 1
     audit = result.tool_calls[0]
@@ -1008,7 +1013,12 @@ def test_check_policy_ord_1010_dual_tool_verification():
     bound_mock = MagicMock()
     bound_mock.invoke.side_effect = [tool_call_msg, synthesis_msg]
     mock_llm.bind_tools.return_value = bound_mock
-    result = check_policy(category="missing_item", order=order, llm=mock_llm)
+    evidence = [{
+        "filename": "camera_package.jpg",
+        "content_type": "image/jpeg",
+        "raw_bytes": b"\xff\xd8\xff\xe0" + b"\x00" * 30,
+    }]
+    result = check_policy(category="missing_item", order=order, llm=mock_llm, evidence=evidence)
 
     assert isinstance(result, PolicyCheckerOutput)
     assert result.policy_status == "pass"
@@ -1061,7 +1071,12 @@ def test_check_policy_ord_1010_payment_dispute_evaluates_to_ambiguous():
     bound_mock = MagicMock()
     bound_mock.invoke.side_effect = [tool_call_msg, synthesis_msg]
     mock_llm.bind_tools.return_value = bound_mock
-    result = check_policy(category="missing_item", order=order, llm=mock_llm)
+    evidence = [{
+        "filename": "camera_package.jpg",
+        "content_type": "image/jpeg",
+        "raw_bytes": b"\xff\xd8\xff\xe0" + b"\x00" * 30,
+    }]
+    result = check_policy(category="missing_item", order=order, llm=mock_llm, evidence=evidence)
 
     assert isinstance(result, PolicyCheckerOutput)
     assert result.policy_status == "ambiguous"
@@ -1769,7 +1784,12 @@ def test_check_policy_high_value_prompt_mandate_assembly():
         })
     )
 
-    check_policy(category="missing_item", order=high_value_order, llm=mock_llm)
+    evidence = [{
+        "filename": "camera_package.jpg",
+        "content_type": "image/jpeg",
+        "raw_bytes": b"\xff\xd8\xff\xe0" + b"\x00" * 30,
+    }]
+    check_policy(category="missing_item", order=high_value_order, llm=mock_llm, evidence=evidence)
 
     assert bound_mock.invoke.called
     invoke_messages = bound_mock.invoke.call_args[0][0]
@@ -1830,7 +1850,12 @@ def test_check_policy_high_value_intercepts_premature_pass_and_injects_reminder(
     bound_mock.invoke.side_effect = [premature_pass_msg, tool_call_msg, final_pass_msg]
     mock_llm.bind_tools.return_value = bound_mock
 
-    result = check_policy(category="missing_item", order=high_value_order, llm=mock_llm)
+    evidence = [{
+        "filename": "camera_package.jpg",
+        "content_type": "image/jpeg",
+        "raw_bytes": b"\xff\xd8\xff\xe0" + b"\x00" * 30,
+    }]
+    result = check_policy(category="missing_item", order=high_value_order, llm=mock_llm, evidence=evidence)
 
     assert result.policy_status == "pass"
     assert len(result.tool_calls) == 2
@@ -1871,7 +1896,12 @@ def test_check_policy_high_value_exhausted_iterations_defaults_to_ambiguous():
     bound_mock.invoke.return_value = persistent_pass_msg
     mock_llm.bind_tools.return_value = bound_mock
 
-    result = check_policy(category="missing_item", order=high_value_order, llm=mock_llm, max_tool_iterations=3)
+    evidence = [{
+        "filename": "camera_package.jpg",
+        "content_type": "image/jpeg",
+        "raw_bytes": b"\xff\xd8\xff\xe0" + b"\x00" * 30,
+    }]
+    result = check_policy(category="missing_item", order=high_value_order, llm=mock_llm, max_tool_iterations=3, evidence=evidence)
 
     assert result.policy_status == "ambiguous"
     assert "Mandatory dual external verification was incomplete for high-value order" in result.policy_reasoning
@@ -2558,6 +2588,118 @@ def test_late_delivery_carrier_tool_error_yields_ambiguous():
     assert "error" in carrier_call["tool_output"]
     assert "Carrier tracking API gateway timeout 504" in carrier_call["tool_output"]["error"]
     assert "unverified carrier transit status" in result.policy_reasoning.lower()
+
+
+@pytest.mark.parametrize("amount", [150.0, 200.0])
+def test_check_policy_missing_item_under_or_equal_threshold_passes_deterministically(amount: float):
+    """AC: Missing item claims with order_amount <= 200.0 deterministically pass and bypass LLM calls."""
+    order = {
+        "order_id": "ORD-PASS-MISSING",
+        "order_amount": amount,
+        "delivery_status": "delivered",
+        "delivery_date": date.today().isoformat(),
+    }
+    mock_llm = MagicMock()
+
+    result = check_policy(category="missing_item", order=order, llm=mock_llm, evidence=None)
+
+    assert result.policy_status == "pass"
+    assert result.failed_rules == []
+    assert "refund_window_days" in result.passed_rules
+    assert "eligible_delivery_statuses" in result.passed_rules
+    assert "max_order_amount" in result.passed_rules
+    mock_llm.invoke.assert_not_called()
+    assert result.tool_calls == []
+
+
+@pytest.mark.parametrize("order_id, amount", [
+    ("ORD-TEST-20001", 200.01),
+    ("ORD-TEST-250", 250.0),
+    ("ORD-1010", 450.0),
+])
+def test_check_policy_missing_item_over_threshold_without_evidence_returns_ambiguous(order_id: str, amount: float):
+    """AC: Missing item claims with order_amount > 200.0 without evidence return policy_status='ambiguous' with failed_rules=['missing_item_packaging_verification'] and clarification prompt."""
+    order = {
+        "order_id": order_id,
+        "item": "Professional Mirrorless Camera",
+        "order_amount": amount,
+        "delivery_status": "delivered",
+        "delivery_date": date.today().isoformat(),
+    }
+    mock_llm = MagicMock()
+
+    result = check_policy(category="missing_item", order=order, llm=mock_llm, evidence=None)
+
+    assert result.policy_status == "ambiguous"
+    assert result.failed_rules == ["missing_item_packaging_verification"]
+    assert "packaging photo evidence" in result.policy_reasoning.lower() or "photo proof" in result.policy_reasoning.lower()
+    assert "200" in result.policy_reasoning
+    assert result.clarification_prompt is not None
+    assert "packaging" in result.clarification_prompt.lower()
+    assert "parcel box" in result.clarification_prompt.lower()
+    mock_llm.invoke.assert_not_called()
+    assert result.tool_calls == []
+
+
+def test_check_policy_missing_item_outside_refund_window_fails_deterministically():
+    """AC: Missing item claims exceeding return window fail deterministically with policy_status='fail' regardless of whether order amount exceeds $200."""
+    from datetime import timedelta
+    expired_date = (date.today() - timedelta(days=45)).isoformat()
+    order = {
+        "order_id": "ORD-1010",
+        "item": "Professional Mirrorless Camera",
+        "order_amount": 450.0,
+        "delivery_status": "delivered",
+        "delivery_date": expired_date,
+    }
+    mock_llm = MagicMock()
+
+    result = check_policy(category="missing_item", order=order, llm=mock_llm, evidence=None)
+
+    assert result.policy_status == "fail"
+    assert "refund_window_days" in result.failed_rules
+    assert "missing_item_packaging_verification" not in result.failed_rules
+    assert "photo" not in result.policy_reasoning.lower()
+    mock_llm.invoke.assert_not_called()
+
+
+def test_check_policy_missing_item_over_threshold_with_packaging_photos_evaluates_evidence():
+    """AC: Missing item claims with order_amount > 200.0 with valid attached packaging photos evaluate evidence and proceed."""
+    order = {
+        "order_id": "ORD-1001",
+        "item": "Ergonomic Office Chair",
+        "order_amount": 250.0,
+        "delivery_status": "delivered",
+        "delivery_date": date.today().isoformat(),
+    }
+    expected_output = PolicyCheckerOutput(
+        policy_status="pass",
+        passed_rules=["refund_window_days", "eligible_delivery_statuses", "max_order_amount"],
+        failed_rules=[],
+        policy_reasoning="Multimodal inspection verified packaging damage/tampering consistent with missing contents.",
+    )
+    mock_llm = make_mock_llm(expected_output)
+
+    evidence = [
+        {
+            "filename": "packaging_box.jpg",
+            "content_type": "image/jpeg",
+            "raw_bytes": b"\xff\xd8\xff\xe0" + b"\x00" * 30,
+        }
+    ]
+
+    result = check_policy(category="missing_item", order=order, llm=mock_llm, evidence=evidence)
+
+    assert result.policy_status == "pass"
+    assert "missing_item_packaging_verification" not in result.failed_rules
+    bound_model = mock_llm.bind_tools.return_value
+    assert bound_model.invoke.called
+    invoke_messages = bound_model.invoke.call_args[0][0]
+    human_msg = next(m for m in invoke_messages if isinstance(m, HumanMessage))
+    assert isinstance(human_msg.content, list)
+    text_part = next(p for p in human_msg.content if p.get("type") == "text")
+    assert "Missing Item Packaging Inspection Mandate" in text_part["text"]
+
 
 
 

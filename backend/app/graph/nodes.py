@@ -200,6 +200,17 @@ def clarification_node(state: dict[str, Any]) -> dict[str, Any]:
             f"and the package shipping label or packing slip. Please reply with or upload clear photos showing the incorrect product received and the shipping label or packing slip.\n\n"
             f"Sincerely,\nCustomer Support Team"
         )
+    elif category == "missing_item" and "missing_item_packaging_verification" in failed_rules:
+        order_id = state.get("order_id") or (order.get("order_id") if order else "")
+        order_str = f" for order {order_id}" if order_id else ""
+        prompt = (
+            f"Dear Customer,\n\n"
+            f"Thank you for contacting us regarding your refund request{order_str}.\n\n"
+            f"To evaluate your missing item claim, our policy requires clear photos of the delivered shipping box, "
+            f"packaging materials, and shipping label showing all sides and any signs of tampering. "
+            f"Please reply with or upload clear photos showing the delivered shipping box, packaging materials, and shipping label to verify your claim.\n\n"
+            f"Sincerely,\nCustomer Support Team"
+        )
     else:
         output = generate_clarification_prompt(
             customer_request_text=customer_text,

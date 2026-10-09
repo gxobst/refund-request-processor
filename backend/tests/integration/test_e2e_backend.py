@@ -884,9 +884,13 @@ async def test_e2e_tool_calling_audit_log_persisted_and_exposed(
 
 @pytest.mark.asyncio
 async def test_e2e_dual_tool_verification_flow_ord_1010(
-    mock_repo: RefundRepository, monkeypatch: pytest.MonkeyPatch
+    mock_repo: RefundRepository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     """Verify end-to-end workflow run for high-value order ORD-1010 executing both carrier and payment tools, storing both audit records in DynamoDB."""
+    storage_service = EvidenceStorageService(local_dir=tmp_path, storage_backend="local")
+    app.dependency_overrides[get_evidence_storage_service] = lambda: storage_service
+    monkeypatch.setattr("app.services.storage.get_evidence_storage_service", lambda: storage_service)
+
     tool_call_msg = AIMessage(
         content="",
         tool_calls=[
@@ -922,15 +926,25 @@ async def test_e2e_dual_tool_verification_flow_ord_1010(
     transport = ASGITransport(app=app)
 
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # 1. Submit refund request
+        # 1. Submit refund request (missing item > $200 pauses awaiting packaging photos)
         post_res = await client.post("/refunds", json=payload)
         assert post_res.status_code == 202
         refund_id = post_res.json()["refund_id"]
 
-        # 2. Poll status until completed
+        paused_record = await poll_until_not_pending(client, refund_id)
+        assert paused_record["status"] == "awaiting_clarification"
+
+        # 2. Customer uploads packaging photo proof, which resumes workflow
+        evidence_res = await client.post(
+            f"/refunds/{refund_id}/evidence",
+            files={"file": ("camera_packaging.jpg", VALID_JPEG_BYTES, "image/jpeg")},
+        )
+        assert evidence_res.status_code == 201
+
+        # 3. Poll status until completed
         final_record = await poll_until_not_pending(client, refund_id)
 
-        # 3. Direct GET endpoint check
+        # 4. Direct GET endpoint check
         get_res = await client.get(f"/refunds/{refund_id}")
         assert get_res.status_code == 200
         record_data = get_res.json()
@@ -965,6 +979,8 @@ async def test_e2e_dual_tool_verification_flow_ord_1010(
 
     # Verify GET response exposed tool_calls
     assert len(record_data["tool_calls"]) == 2
+
+    app.dependency_overrides.pop(get_evidence_storage_service, None)
 
 
 @pytest.mark.asyncio

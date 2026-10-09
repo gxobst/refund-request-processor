@@ -1671,3 +1671,76 @@ async def test_workflow_wrong_item_inconclusive_evidence_escalates():
     assert "supervisor" in final_state["policy_reasoning"].lower() or "inconclusive" in final_state["policy_reasoning"].lower()
     assert len(final_state["evidence"]) == 1
 
+
+@pytest.mark.asyncio
+async def test_workflow_high_value_missing_item_without_evidence_pauses_at_awaiting_clarification():
+    """AC: An intake submission for a high-value missing item claim without evidence (ORD-1010, $450.00) pauses in awaiting_clarification with a formatted customer email prompt requesting packaging photos."""
+    mock_classification = ClassificationOutput(
+        category="missing_item",
+        confidence_score=0.95,
+        reasoning="Customer reported item was missing from delivered package.",
+    )
+    mock_classifier_llm = make_mock_llm(mock_classification)
+    checkpointer = MemorySaver()
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.agents.classifier.get_bedrock_llm", lambda: mock_classifier_llm)
+
+        final_state = await run_refund_workflow(
+            refund_id="ref_test_missing_item_no_evidence",
+            order_id="ORD-1010",
+            customer_request_text="I received my package but the mirrorless camera was missing inside.",
+            checkpointer=checkpointer,
+        )
+
+    assert final_state["status"] == "awaiting_clarification"
+    assert final_state["needs_clarification"] is True
+    assert final_state["clarification_count"] == 1
+    assert final_state["category"] == "missing_item"
+    assert final_state["policy_status"] == "ambiguous"
+    assert "missing_item_packaging_verification" in final_state["failed_rules"]
+    assert final_state.get("decision") is None
+    assert final_state["clarification_prompt"] is not None
+
+    prompt = final_state["clarification_prompt"]
+    prompt_lower = prompt.lower()
+    assert "dear customer" in prompt_lower
+    assert "photo" in prompt_lower
+    assert "shipping box" in prompt_lower or "packaging" in prompt_lower
+    assert "shipping label" in prompt_lower
+    assert "sincerely,\ncustomer support team" in prompt_lower
+
+
+@pytest.mark.asyncio
+async def test_workflow_missing_item_exhausted_clarifications_routes_to_decision():
+    """AC: A missing_item claim that exceeds clarification limit (clarification_count >= 2) routes to decision and escalates to supervisor with decision='escalate' and status='escalated'."""
+    mock_classification = ClassificationOutput(
+        category="missing_item",
+        confidence_score=0.95,
+        reasoning="Customer claimed missing camera.",
+    )
+    mock_llm = make_mock_llm(mock_classification)
+    checkpointer = MemorySaver()
+
+    graph = build_refund_graph(checkpointer=checkpointer)
+    initial_state = {
+        "refund_id": "ref_test_missing_item_exhausted",
+        "order_id": "ORD-1010",
+        "customer_request_text": "The camera is still missing from the shipment.",
+        "status": "pending",
+        "clarification_count": 2,
+    }
+    config = {"configurable": {"thread_id": "thread_missing_item_exhausted"}}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.agents.classifier.get_bedrock_llm", lambda: mock_llm)
+
+        final_state = await graph.ainvoke(initial_state, config=config)
+
+    assert final_state["status"] == "escalated"
+    assert final_state["decision"] == "escalate"
+    assert final_state["policy_status"] == "ambiguous"
+    assert "missing_item_packaging_verification" in final_state["failed_rules"]
+    assert final_state["clarification_count"] == 2
+
+

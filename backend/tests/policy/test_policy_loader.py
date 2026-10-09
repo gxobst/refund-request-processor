@@ -43,6 +43,8 @@ def test_load_policies_default_succeeds():
     assert config.missing_item.refund_window_days == 30
     assert config.missing_item.eligible_delivery_statuses == ["delivered"]
     assert config.missing_item.max_order_amount == 1000.0
+    assert config.missing_item.auto_approve_threshold == 200.0
+    assert config.missing_item.requires_proof is True
 
 
 def test_policy_config_indexing_and_get():

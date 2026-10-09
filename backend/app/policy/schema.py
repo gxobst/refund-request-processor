@@ -52,8 +52,8 @@ class CategoryPolicy(BaseModel):
         ge=0.0,
         description="Alias for max_refund_amount.",
     )
-    auto_approve_threshold: float = Field(
-        default=0.0,
+    auto_approve_threshold: float | None = Field(
+        default=None,
         ge=0.0,
         description="Maximum refund amount threshold for automated zero-touch approval.",
     )
@@ -78,7 +78,7 @@ class CategoryPolicy(BaseModel):
                 data["max_refund_amount"] = data["max_order_amount"]
 
             if "auto_approve_threshold" not in data:
-                data["auto_approve_threshold"] = 0.0
+                data["auto_approve_threshold"] = None
             if "requires_proof" not in data:
                 data["requires_proof"] = False
         return data
@@ -176,6 +176,11 @@ class PolicyItemResponse(BaseModel):
                 data["max_order_amount"] = data["max_refund_amount"]
             elif "max_order_amount" in data and "max_refund_amount" not in data:
                 data["max_refund_amount"] = data["max_order_amount"]
+
+            if data.get("auto_approve_threshold") is None:
+                data["auto_approve_threshold"] = 0.0
+            if data.get("requires_proof") is None:
+                data["requires_proof"] = False
         return data
 
 
