@@ -1,6 +1,7 @@
 import { ShieldCheck, RefreshCw, Sliders, BarChart3, UserCheck, User, LogIn, LogOut } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useUserRole, type UserRole } from '@/context/RoleContext'
+import { Tooltip } from '@/components/ui/Tooltip'
 
 export type SystemHealthStatus = 'operational' | 'degraded' | 'offline'
 
@@ -198,70 +199,97 @@ export function Header({
             <span>{currentHealth.label}</span>
           </div>
 
-          {/* Authentication Status Badge */}
-          <div
-            data-testid="auth-status-badge"
-            className={cn(
-              'inline-flex items-center space-x-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium border',
-              authToken
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                : 'bg-slate-50 text-slate-600 border-slate-200'
-            )}
-          >
-            <span
-              className={cn(
-                'h-1.5 w-1.5 rounded-full',
-                authToken ? 'bg-emerald-500' : 'bg-slate-400'
-              )}
-              aria-hidden="true"
-            />
-            <span>
-              {authToken
-                ? `Cognito: Connected${userSub ? ` (${userSub})` : ''}`
-                : 'Dev Mode: Simulated'}
-            </span>
+          {/* Demo Authentication Section */}
+          <div className="flex items-center space-x-1 sm:space-x-1.5 p-0.5 rounded-lg bg-slate-100/80 border border-slate-200/80 shadow-xs">
+            <Tooltip
+              position="bottom"
+              content="Simulates Amazon Cognito JWT authentication tokens and RBAC claims for testing back-office permissions"
+            >
+              <div
+                data-testid="auth-status-badge"
+                title="Simulates Amazon Cognito JWT authentication tokens and RBAC claims for testing back-office permissions"
+                className={cn(
+                  'inline-flex items-center space-x-1.5 rounded-md px-2 py-1 text-xs font-medium border cursor-help transition-colors',
+                  authToken
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-white text-slate-600 border-slate-200 shadow-xs'
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    authToken ? 'bg-emerald-500' : 'bg-slate-400'
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="max-w-[130px] sm:max-w-[200px] truncate">
+                  {authToken
+                    ? `Cognito: Connected${userSub ? ` (${userSub})` : ''}`
+                    : 'Dev Mode: Simulated'}
+                </span>
+              </div>
+            </Tooltip>
+
+            {/* Demo Cognito Authentication Toggle Button */}
+            <Tooltip
+              position="bottom"
+              content={
+                authToken
+                  ? 'Sign out of demo Cognito session and clear simulated JWT'
+                  : 'Simulate Amazon Cognito JWT sign-in with supervisor RBAC claims'
+              }
+            >
+              <button
+                type="button"
+                onClick={handleToggleAuth}
+                data-testid="auth-token-button"
+                aria-label={authToken ? 'Sign out' : 'Sign in with Cognito (Demo)'}
+                className={cn(
+                  'inline-flex items-center space-x-1.5 px-2 py-1 text-xs font-medium rounded-md border shadow-2xs transition-colors',
+                  'focus:outline-none focus:ring-2 focus:ring-slate-400',
+                  authToken
+                    ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                    : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                )}
+              >
+                {authToken ? (
+                  <>
+                    <LogOut className="h-3.5 w-3.5 text-rose-600 shrink-0" aria-hidden="true" />
+                    <span>Sign out</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="h-3.5 w-3.5 text-indigo-600 shrink-0" aria-hidden="true" />
+                    <span>Sign in with Cognito (Demo)</span>
+                  </>
+                )}
+              </button>
+            </Tooltip>
           </div>
 
-          {/* Demo Cognito Authentication Toggle Button */}
-          <button
-            type="button"
-            onClick={handleToggleAuth}
-            data-testid="auth-token-button"
-            aria-label={authToken ? 'Sign out' : 'Sign in with Cognito (Demo)'}
-            className={cn(
-              'inline-flex items-center space-x-1.5 px-2.5 py-1 text-xs font-medium rounded-md border shadow-sm transition-colors',
-              'focus:outline-none focus:ring-2 focus:ring-slate-400',
-              authToken
-                ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
-            )}
-          >
-            {authToken ? (
-              <>
-                <LogOut className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
-                <span>Sign out</span>
-              </>
-            ) : (
-              <>
-                <LogIn className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                <span>Sign in with Cognito (Demo)</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleRole}
-            data-testid="role-switcher"
-            aria-label={`Current role: ${currentRoleConfig.label} (${currentRoleConfig.limitText}). Click to toggle.`}
-            className={cn(
-              'inline-flex items-center space-x-1.5 px-2.5 py-1 text-xs font-medium rounded-md border shadow-sm transition-colors',
-              'focus:outline-none focus:ring-2 focus:ring-slate-400',
-              currentRoleConfig.className
-            )}
-          >
-            <RoleIcon className={cn('h-3.5 w-3.5', currentRoleConfig.iconColor)} aria-hidden="true" />
-            <span>{currentRoleConfig.label} ({currentRoleConfig.limitText})</span>
-          </button>
+          {/* Role Switcher Section */}
+          <div className="flex items-center">
+            <Tooltip
+              position="bottom"
+              content="Operator roles govern refund approval limits: Agent ($100), Supervisor ($500), Senior Manager ($2,500). Click to cycle role."
+            >
+              <button
+                type="button"
+                onClick={handleToggleRole}
+                data-testid="role-switcher"
+                title="Operator roles govern refund approval limits: Agent ($100), Supervisor ($500), Senior Manager ($2,500)"
+                aria-label={`Current role: ${currentRoleConfig.label} (${currentRoleConfig.limitText}). Click to toggle. Operator roles govern refund approval limits ($100 / $500 / $2,500).`}
+                className={cn(
+                  'inline-flex items-center space-x-1.5 px-2.5 py-1 text-xs font-medium rounded-md border shadow-xs transition-colors cursor-pointer',
+                  'focus:outline-none focus:ring-2 focus:ring-slate-400',
+                  currentRoleConfig.className
+                )}
+              >
+                <RoleIcon className={cn('h-3.5 w-3.5 shrink-0', currentRoleConfig.iconColor)} aria-hidden="true" />
+                <span>{currentRoleConfig.label} ({currentRoleConfig.limitText})</span>
+              </button>
+            </Tooltip>
+          </div>
 
           {/* Policy Rules Button */}
           {onOpenPolicyRules && (
