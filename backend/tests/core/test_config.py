@@ -10,6 +10,10 @@ def test_settings_default_values(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
     monkeypatch.delenv("LANGSMITH_ENDPOINT", raising=False)
     monkeypatch.delenv("LANGSMITH_PROJECT", raising=False)
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.delenv("LANGFUSE_ENABLED", raising=False)
     monkeypatch.delenv("AWS_REGION", raising=False)
     monkeypatch.delenv("BEDROCK_MODEL_ID", raising=False)
     monkeypatch.delenv("BEDROCK_THINKING_EFFORT", raising=False)
@@ -38,6 +42,11 @@ def test_settings_default_values(monkeypatch: pytest.MonkeyPatch):
     assert settings.langsmith_tracing is False
     assert settings.langsmith_endpoint == "https://eu.api.smith.langchain.com"
     assert settings.langsmith_project == "refund-request-processor"
+    assert settings.langfuse_public_key is None
+    assert settings.langfuse_secret_key is None
+    assert settings.langfuse_host == "http://localhost:3000"
+    assert settings.langfuse_enabled is False
+    assert settings.is_langfuse_configured is False
     assert settings.s3_bucket_evidence == "refund-request-evidence"
     assert settings.s3_endpoint_url is None
     assert settings.local_storage_dir == "uploads"
@@ -52,6 +61,10 @@ def test_settings_custom_environment_variables(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DYNAMODB_TABLE_REFUNDS", "custom-refunds-table")
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-api-key-12345")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-custom-langfuse-key")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-custom-langfuse-key")
+    monkeypatch.setenv("LANGFUSE_HOST", "http://langfuse-custom:3000")
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
     monkeypatch.setenv("S3_BUCKET_EVIDENCE", "custom-evidence-bucket")
     monkeypatch.setenv("S3_ENDPOINT_URL", "http://localhost:9000")
     monkeypatch.setenv("LOCAL_STORAGE_DIR", "custom_uploads")
@@ -67,10 +80,45 @@ def test_settings_custom_environment_variables(monkeypatch: pytest.MonkeyPatch):
     assert settings.dynamodb_table_refunds == "custom-refunds-table"
     assert settings.langsmith_tracing is True
     assert settings.langsmith_api_key == "test-api-key-12345"
+    assert settings.langfuse_public_key == "pk-custom-langfuse-key"
+    assert settings.langfuse_secret_key == "sk-custom-langfuse-key"
+    assert settings.langfuse_host == "http://langfuse-custom:3000"
+    assert settings.langfuse_enabled is True
+    assert settings.is_langfuse_configured is True
     assert settings.s3_bucket_evidence == "custom-evidence-bucket"
     assert settings.s3_endpoint_url == "http://localhost:9000"
     assert settings.local_storage_dir == "custom_uploads"
     assert settings.app_env == "production"
+
+
+def test_is_langfuse_configured_variations():
+    # default / unset
+    s_default = Settings(_env_file=None)
+    assert s_default.is_langfuse_configured is False
+
+    # with keys configured
+    s_keys = Settings(
+        langfuse_public_key="pk-test",
+        langfuse_secret_key="sk-test",
+        _env_file=None,
+    )
+    assert s_keys.is_langfuse_configured is True
+
+    # with enabled explicitly true
+    s_enabled = Settings(
+        langfuse_enabled=True,
+        _env_file=None,
+    )
+    assert s_enabled.is_langfuse_configured is True
+
+    # with whitespace or empty keys
+    s_empty = Settings(
+        langfuse_public_key="   ",
+        langfuse_secret_key="",
+        langfuse_enabled=False,
+        _env_file=None,
+    )
+    assert s_empty.is_langfuse_configured is False
 
 
 def test_get_settings_cached_singleton():

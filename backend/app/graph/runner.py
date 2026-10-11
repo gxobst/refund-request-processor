@@ -1,5 +1,6 @@
 """Execution runner for the compiled refund workflow graph."""
 
+import logging
 from typing import Any
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
@@ -8,6 +9,67 @@ from app.graph.checkpoint import get_checkpointer
 from app.graph.nodes import _lookup_order_data, set_current_repository
 from app.graph.state import RefundWorkflowState
 from app.graph.workflow import build_refund_graph
+
+logger = logging.getLogger(__name__)
+
+
+def _attach_langfuse_callback(
+    config: dict[str, Any],
+    settings: Any,
+    refund_id: str,
+    order_id: str,
+    customer_id: str | None = None,
+) -> None:
+    """Attach Langfuse CallbackHandler to config if Langfuse is configured."""
+    if not settings.is_langfuse_configured:
+        return
+
+    try:
+        try:
+            from langfuse.callback import CallbackHandler
+        except ImportError:
+            try:
+                import sys
+                import types
+                from langchain_core.agents import AgentAction, AgentFinish
+                from langchain_core.callbacks.base import BaseCallbackHandler
+                from langchain_core.documents import Document
+
+                if "langchain" not in sys.modules:
+                    lc = types.ModuleType("langchain")
+                    lc.callbacks = types.ModuleType("langchain.callbacks")
+                    lc.callbacks.base = types.ModuleType("langchain.callbacks.base")
+                    lc.callbacks.base.BaseCallbackHandler = BaseCallbackHandler
+                    lc.schema = types.ModuleType("langchain.schema")
+                    lc.schema.agent = types.ModuleType("langchain.schema.agent")
+                    lc.schema.agent.AgentAction = AgentAction
+                    lc.schema.agent.AgentFinish = AgentFinish
+                    lc.schema.document = types.ModuleType("langchain.schema.document")
+                    lc.schema.document.Document = Document
+                    sys.modules["langchain"] = lc
+                    sys.modules["langchain.callbacks"] = lc.callbacks
+                    sys.modules["langchain.callbacks.base"] = lc.callbacks.base
+                    sys.modules["langchain.schema"] = lc.schema
+                    sys.modules["langchain.schema.agent"] = lc.schema.agent
+                    sys.modules["langchain.schema.document"] = lc.schema.document
+                from langfuse.callback import CallbackHandler
+            except Exception:
+                from langfuse.langchain import CallbackHandler
+
+        handler = CallbackHandler(
+            public_key=settings.langfuse_public_key,
+            secret_key=settings.langfuse_secret_key,
+            host=settings.langfuse_host,
+            session_id=refund_id,
+            user_id=customer_id or f"customer-{refund_id}",
+            tags=["refund-request-processor", "multi-agent"],
+            metadata={"refund_id": refund_id, "order_id": order_id},
+        )
+        existing_callbacks = list(config.get("callbacks") or [])
+        existing_callbacks.append(handler)
+        config["callbacks"] = existing_callbacks
+    except Exception as e:
+        logger.warning("Failed to initialize Langfuse callback handler: %s", e)
 
 
 async def run_refund_workflow(
@@ -20,6 +82,7 @@ async def run_refund_workflow(
     use_dynamodb: bool | None = None,
     callbacks: list[Any] | None = None,
     evidence: list[dict[str, Any] | Any] | None = None,
+    customer_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute the multi-agent refund evaluation workflow asynchronously.
 
@@ -34,14 +97,15 @@ async def run_refund_workflow(
             Defaults to True in non-test environments if checkpointer is None.
         callbacks: Optional list of callback handlers for tracing.
         evidence: Optional list of attached evidence metadata items or dicts.
+        customer_id: Optional customer identifier for telemetry and session tracking.
 
     Returns:
         Final state dictionary containing decision, reasoning, and status.
     """
+    settings = get_settings()
     if checkpointer is not None:
         effective_checkpointer = checkpointer
     else:
-        settings = get_settings()
         if use_dynamodb is None:
             use_dynamodb = settings.app_env != "test"
         effective_checkpointer = get_checkpointer(
@@ -76,7 +140,15 @@ async def run_refund_workflow(
         "tags": ["refund-workflow"],
     }
     if callbacks is not None:
-        config["callbacks"] = callbacks
+        config["callbacks"] = list(callbacks)
+
+    _attach_langfuse_callback(
+        config=config,
+        settings=settings,
+        refund_id=refund_id,
+        order_id=order_id,
+        customer_id=customer_id,
+    )
 
     final_state = await graph.ainvoke(initial_state, config=config)
 
@@ -108,6 +180,7 @@ async def resume_refund_workflow(
     repository: Any = None,
     use_dynamodb: bool | None = None,
     callbacks: list[Any] | None = None,
+    customer_id: str | None = None,
     *,
     evidence: list[dict[str, Any] | Any] | None = None,
     order_id: str | None = None,
@@ -125,6 +198,7 @@ async def resume_refund_workflow(
         use_dynamodb: Optional bool indicating whether to enable DynamoDB checkpointing.
             Defaults to True in non-test environments if checkpointer is None.
         callbacks: Optional list of callback handlers for tracing.
+        customer_id: Optional customer identifier for telemetry and session tracking.
         evidence: Optional list of additional evidence items to attach.
         order_id: Optional order ID override.
         clarification_response: Optional alias for response_text.
@@ -132,6 +206,7 @@ async def resume_refund_workflow(
     Returns:
         Final state dictionary containing decision, reasoning, and status.
     """
+    effective_customer_id = customer_id or kwargs.get("customer_id")
     if repository is not None:
         set_current_repository(repository)
 
@@ -141,10 +216,10 @@ async def resume_refund_workflow(
         else (clarification_response or "")
     )
 
+    settings = get_settings()
     if checkpointer is not None:
         effective_checkpointer = checkpointer
     else:
-        settings = get_settings()
         if use_dynamodb is None:
             use_dynamodb = settings.app_env != "test"
         effective_checkpointer = get_checkpointer(
@@ -200,7 +275,15 @@ async def resume_refund_workflow(
     config["metadata"] = {"refund_id": refund_id, "order_id": effective_order_id}
     config["tags"] = ["refund-workflow"]
     if callbacks is not None:
-        config["callbacks"] = callbacks
+        config["callbacks"] = list(callbacks)
+
+    _attach_langfuse_callback(
+        config=config,
+        settings=settings,
+        refund_id=refund_id,
+        order_id=effective_order_id,
+        customer_id=effective_customer_id,
+    )
 
     original_text = existing_state.get("customer_request_text", "")
     combined_text = (

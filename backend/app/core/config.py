@@ -33,6 +33,23 @@ class Settings(BaseSettings):
     langsmith_api_key: str | None = None
     langsmith_project: str = "refund-request-processor"
 
+    # Langfuse Observability
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: str | None = None
+    langfuse_host: str = "http://localhost:3000"
+    langfuse_enabled: bool = False
+
+    @property
+    def is_langfuse_configured(self) -> bool:
+        """Check whether Langfuse tracing is enabled and configured with valid credentials."""
+        has_valid_keys = bool(
+            self.langfuse_public_key
+            and self.langfuse_public_key.strip()
+            and self.langfuse_secret_key
+            and self.langfuse_secret_key.strip()
+        )
+        return bool(self.langfuse_enabled or has_valid_keys)
+
     # AWS S3 & Evidence Storage
     s3_bucket_evidence: str = "refund-request-evidence"
     s3_endpoint_url: str | None = None
