@@ -26,35 +26,36 @@ def _attach_langfuse_callback(
 
     try:
         try:
-            from langfuse.callback import CallbackHandler
-        except ImportError:
-            try:
-                import sys
-                import types
-                from langchain_core.agents import AgentAction, AgentFinish
-                from langchain_core.callbacks.base import BaseCallbackHandler
-                from langchain_core.documents import Document
+            import sys
+            import types
+            import langchain_core.agents
+            import langchain_core.callbacks.base
+            import langchain_core.documents
 
-                if "langchain" not in sys.modules:
-                    lc = types.ModuleType("langchain")
-                    lc.callbacks = types.ModuleType("langchain.callbacks")
-                    lc.callbacks.base = types.ModuleType("langchain.callbacks.base")
-                    lc.callbacks.base.BaseCallbackHandler = BaseCallbackHandler
-                    lc.schema = types.ModuleType("langchain.schema")
-                    lc.schema.agent = types.ModuleType("langchain.schema.agent")
-                    lc.schema.agent.AgentAction = AgentAction
-                    lc.schema.agent.AgentFinish = AgentFinish
-                    lc.schema.document = types.ModuleType("langchain.schema.document")
-                    lc.schema.document.Document = Document
-                    sys.modules["langchain"] = lc
-                    sys.modules["langchain.callbacks"] = lc.callbacks
-                    sys.modules["langchain.callbacks.base"] = lc.callbacks.base
-                    sys.modules["langchain.schema"] = lc.schema
-                    sys.modules["langchain.schema.agent"] = lc.schema.agent
-                    sys.modules["langchain.schema.document"] = lc.schema.document
-                from langfuse.callback import CallbackHandler
-            except Exception:
-                from langfuse.langchain import CallbackHandler
+            if "langchain.callbacks.base" not in sys.modules:
+                import langchain
+                if not hasattr(langchain, "callbacks") or not hasattr(langchain.callbacks, "base"):
+                    langchain.callbacks = types.ModuleType("langchain.callbacks")
+                    langchain.callbacks.base = types.ModuleType("langchain.callbacks.base")
+                    langchain.callbacks.base.BaseCallbackHandler = langchain_core.callbacks.base.BaseCallbackHandler
+                    sys.modules["langchain.callbacks"] = langchain.callbacks
+                    sys.modules["langchain.callbacks.base"] = langchain.callbacks.base
+
+                if not hasattr(langchain, "schema") or not hasattr(langchain.schema, "agent"):
+                    langchain.schema = types.ModuleType("langchain.schema")
+                    langchain.schema.agent = types.ModuleType("langchain.schema.agent")
+                    langchain.schema.agent.AgentAction = langchain_core.agents.AgentAction
+                    langchain.schema.agent.AgentFinish = langchain_core.agents.AgentFinish
+                    langchain.schema.document = types.ModuleType("langchain.schema.document")
+                    langchain.schema.document.Document = langchain_core.documents.Document
+                    sys.modules["langchain.schema"] = langchain.schema
+                    sys.modules["langchain.schema.agent"] = langchain.schema.agent
+                    sys.modules["langchain.schema.document"] = langchain.schema.document
+
+            from langfuse.callback import CallbackHandler
+        except Exception as err:
+            logger.warning("Could not load CallbackHandler directly: %s", err)
+            from langfuse.langchain import CallbackHandler
 
         handler = CallbackHandler(
             public_key=settings.langfuse_public_key,

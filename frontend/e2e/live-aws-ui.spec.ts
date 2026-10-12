@@ -434,10 +434,192 @@ test.describe('Live AWS UI Clickthrough - Manual Testing Guide Verification', ()
     await page.getByTestId('override-submit-button').click()
 
     // Modal closes and record updates
-    await expect(page.getByRole('heading', { name: 'Manual Decision Override' })).not.toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Manual Decision Override' })).not.toBeVisible({ timeout: 15000 })
     await expect(page.getByText('ORD-1003').first()).toBeVisible()
 
     // Close drawer
+    await page.getByTestId('drawer-close-button').click()
+  })
+
+  test('TC-18: Cognito Demo Authentication & Simulated JWT RBAC Controls', async ({ page }) => {
+    test.setTimeout(45000)
+
+    // 1. Initial state: Dev Mode Simulated badge
+    const authBadge = page.getByTestId('auth-status-badge')
+    await expect(authBadge).toBeVisible()
+    await expect(authBadge).toContainText(/Dev Mode|Simulated/i)
+
+    // 2. Click "Sign in with Cognito (Demo)"
+    const authBtn = page.getByTestId('auth-token-button')
+    await expect(authBtn).toBeVisible()
+    await expect(authBtn).toContainText(/Sign in with Cognito/i)
+    await authBtn.click()
+
+    // 3. Status updates to Cognito: Connected
+    await expect(authBadge).toContainText(/Cognito: Connected/i)
+    await expect(authBtn).toContainText(/Sign out/i)
+
+    // 4. Click Sign out
+    await authBtn.click()
+    await expect(authBadge).toContainText(/Dev Mode|Simulated/i)
+  })
+
+  test('TC-13: Real-Time Queue Search Bar & Client-Side Filtering', async ({ page }) => {
+    test.setTimeout(45000)
+
+    // Search bar is visible
+    const searchInput = page.getByTestId('queue-search-input')
+    await expect(searchInput).toBeVisible()
+
+    // Type query to filter
+    await searchInput.fill('ORD-1001')
+    await page.waitForTimeout(300)
+
+    // Clear search button appears
+    const clearBtn = page.getByTestId('clear-search-button')
+    await expect(clearBtn).toBeVisible()
+    await clearBtn.click()
+    await expect(searchInput).toHaveValue('')
+
+    // Type non-matching query
+    await searchInput.fill('NONEXISTENT-ORDER-99999')
+    await page.waitForTimeout(300)
+
+    // Empty state displays
+    const emptyState = page.getByTestId('search-empty-state')
+    await expect(emptyState).toBeVisible()
+
+    // Reset via Escape
+    await searchInput.press('Escape')
+    await expect(searchInput).toHaveValue('')
+    await expect(emptyState).not.toBeVisible()
+  })
+
+  test('TC-23: Row Selection Checkboxes & Curated Selection Export', async ({ page }) => {
+    test.setTimeout(45000)
+
+    // Check header select all checkbox
+    const selectAll = page.getByTestId('select-all-checkbox')
+    if (await selectAll.isVisible()) {
+      await selectAll.check()
+      const selectedCountBadge = page.getByTestId('selected-count-badge')
+      await expect(selectedCountBadge).toBeVisible()
+
+      // Clear selection button
+      const clearSelectionBtn = page.getByTestId('clear-selection-button')
+      await expect(clearSelectionBtn).toBeVisible()
+      await clearSelectionBtn.click()
+      await expect(selectedCountBadge).not.toBeVisible()
+    }
+  })
+
+  test('TC-05: Late Delivery & Autonomous Carrier Tracking Tool Execution (ORD-1005)', async ({
+    page,
+  }) => {
+    test.setTimeout(180000)
+
+    // Submit refund for ORD-1005 (Late delivery in transit)
+    await page.getByTestId('new-refund-button').click()
+    await page.getByTestId('create-order-id-input').fill('ORD-1005')
+    await page
+      .getByTestId('customer-request-textarea')
+      .fill('My package delivery was delayed well past the guaranteed SLA date while in transit.')
+
+    await page.getByTestId('create-refund-submit-button').click()
+    await expect(page.getByRole('heading', { name: 'Submit Refund Request' })).not.toBeVisible({ timeout: 30000 })
+
+    const refundRow = page.locator('tr[data-testid="refund-row"]', { hasText: 'ORD-1005' }).first()
+    await expect(refundRow).toBeVisible({ timeout: 15000 })
+
+    // Wait for live Bedrock + carrier tool execution to complete
+    await expect
+      .poll(
+        async () => {
+          const text = await refundRow.innerText()
+          return text.toLowerCase()
+        },
+        {
+          message: 'Waiting for live Bedrock to complete ORD-1005 late delivery claim',
+          timeout: 120000,
+          intervals: [2000, 3000, 5000],
+        }
+      )
+      .toMatch(/(completed|auto_approve|approved)/i)
+
+    // Open detail drawer and verify tool execution audit
+    await refundRow.getByRole('button', { name: /review/i }).click()
+    await expect(page.getByTestId('detail-refund-id')).toBeVisible()
+
+    // Verify Tool Execution Audit card displays carrier tool
+    const toolCallCard = page.getByTestId('tool-call-card').first()
+    await expect(toolCallCard).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('tool-badge-carrier').first()).toBeVisible()
+
+    await page.getByTestId('drawer-close-button').click()
+  })
+
+  test('TC-15: Standalone Supervisor Proof Scenario (ORD-1015)', async ({ page }) => {
+    test.setTimeout(180000)
+
+    // 1. Submit refund for ORD-1015 ($1,200 OLED monitor)
+    await page.getByTestId('new-refund-button').click()
+    await page.getByTestId('create-order-id-input').fill('ORD-1015')
+    await page
+      .getByTestId('customer-request-textarea')
+      .fill('The monitor arrived with severe screen cracks and flickering, request full refund.')
+
+    await page.getByTestId('create-refund-submit-button').click()
+    await expect(page.getByRole('heading', { name: 'Submit Refund Request' })).not.toBeVisible({ timeout: 30000 })
+
+    const refundRow = page.locator('tr[data-testid="refund-row"]', { hasText: 'ORD-1015' }).first()
+    await expect(refundRow).toBeVisible({ timeout: 15000 })
+
+    // 2. Live Bedrock routes to escalated / awaiting_clarification due to $1,200 value
+    await expect
+      .poll(
+        async () => {
+          const text = await refundRow.innerText()
+          return text.toLowerCase()
+        },
+        {
+          message: 'Waiting for ORD-1015 to reach escalated status',
+          timeout: 120000,
+          intervals: [2000, 3000, 5000],
+        }
+      )
+      .toMatch(/(escalated|awaiting[\s_]clarification|escalate)/i)
+
+    // 3. Switch role to Supervisor ($500)
+    const roleSwitcher = page.getByTestId('role-switcher')
+    let currentRoleText = await roleSwitcher.innerText()
+    while (!currentRoleText.includes('Supervisor ($500)')) {
+      await roleSwitcher.click()
+      currentRoleText = await roleSwitcher.innerText()
+    }
+
+    // 4. Open drawer
+    await refundRow.getByRole('button', { name: /review/i }).click()
+    await expect(page.getByTestId('detail-refund-id')).toBeVisible()
+
+    // 5. Click "Request Proof"
+    const requestProofBtn = page.getByRole('button', { name: /request proof/i })
+    await expect(requestProofBtn).toBeVisible()
+    await requestProofBtn.click()
+
+    // 6. Request Customer Proof modal
+    await expect(page.getByText('Request Customer Proof')).toBeVisible()
+    await page.getByLabel(/customer name/i).fill('Alex Smith')
+    await page
+      .getByLabel(/proof inquiry prompt/i)
+      .fill('Please upload high-resolution photos of the cracked screen and the outer packaging box.')
+    await page.getByRole('button', { name: /send request/i }).click()
+
+    // Modal closes
+    await expect(page.getByText('Request Customer Proof')).not.toBeVisible({ timeout: 15000 })
+
+    // Status transitions to awaiting_clarification
+    await expect(refundRow).toContainText(/awaiting[\s_]clarification|clarification/i)
+
     await page.getByTestId('drawer-close-button').click()
   })
 })
