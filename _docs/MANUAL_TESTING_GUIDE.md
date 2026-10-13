@@ -29,6 +29,12 @@ This guide provides end-to-end test scenarios designed to verify all capabilitie
    ```bash
    docker compose -f docker-compose.langfuse.yml up -d
    ```
+   - **Dashboard URL**: `http://localhost:3000`
+   - **Default Admin Email**: `admin@example.com`
+   - **Default Admin Password**: `Password123!456`
+   - **Organization**: `Demo Org`
+   - **Project**: `refund-processor` (`cmv4ipiu40006yehlz76ztpb1`)
+   - **Direct Traces View**: `http://localhost:3000/project/cmv4ipiu40006yehlz76ztpb1/traces`
 5. **Open Your Browser**:
    Navigate to:
    - **Web Application (Primary Testing Surface)**: `http://localhost:5173` (or port assigned by Vite)
@@ -1063,10 +1069,17 @@ curl -N "http://127.0.0.1:8000/v1/refunds/events"
    - Note the generated `refund_id` (e.g. `ref_...`).
 3. **Open Langfuse Dashboard & Sign In**:
    - In your browser, navigate to the Langfuse Web UI at **`http://localhost:3000`** (or direct URL `http://localhost:3000/project/cmv4ipiu40006yehlz76ztpb1/traces`).
-   - If prompted for login credentials, sign in with the local admin account:
-     - **Email**: `admin@example.com`
-     - **Password**: `Password123!456`
-   - Select project **`refund-processor`** and click **Traces** in the left sidebar.
+   
+   > [!TIP]
+   > **Default Local Langfuse Credentials**:
+   > - **Dashboard URL**: `http://localhost:3000`
+   > - **Email**: `admin@example.com`
+   > - **Password**: `Password123!456`
+   > - **Organization**: `Demo Org`
+   > - **Project**: `refund-processor` (ID: `cmv4ipiu40006yehlz76ztpb1`)
+   > - **Direct Traces URL**: `http://localhost:3000/project/cmv4ipiu40006yehlz76ztpb1/traces`
+
+   - Sign in using the credentials above, select project **`refund-processor`**, and click **Traces** in the left sidebar.
 4. **Locate the Trace by Session ID**:
    - In the Traces list, locate the trace where **Session ID** matches the `refund_id` (e.g. `ref_...`) and **User ID** matches `customer-<refund_id>`.
    - Confirm that the trace tags include `["refund-request-processor", "multi-agent", "refund-workflow"]`.
