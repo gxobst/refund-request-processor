@@ -103,6 +103,7 @@ The mock DynamoDB database (`mock-orders`) is pre-populated with realistic e-com
 | **TC-26** | Policy Rules Inspection & Dynamic Schema Management | "Policy Rules" button (`data-testid="policy-rules-button"`), 5 category cards, JSON copy/export, candidate rule validator | N/A | Policy inspection & validation |
 | **TC-27** | Real-Time Server-Sent Events (SSE) Stream | Live connection badge (`data-testid="polling-status"`), multi-window live updates without manual page reload | N/A | Instant cross-window queue synchronization |
 | **TC-28** | UI Error Presentations & RFC 9457 Problem Details | Inline modal alerts, role limit alert banners, dimension errors, and RFC 9457 Problem Details envelopes | N/A | Standardized error presentations & envelopes |
+| **TC-29** | Self-Hosted Langfuse Multi-Agent Observability & Trace Inspection | Web UI dashboard (`http://localhost:3000`), session IDs (`session_id = refund_id`), multi-agent spans, tool telemetry | Any active refund | Trace ingested with multi-agent spans & metadata |
 
 ---
 
@@ -1043,3 +1044,41 @@ curl -N "http://127.0.0.1:8000/v1/refunds/events"
 | **Refund Not Found** | `GET /v1/refunds/ref_missing` | Nonexistent refund ID | `404 Not Found` | `type: "urn:problem:not-found"`<br>`detail: "Refund request 'ref_missing' not found"` |
 | **Oversized File** | `POST /v1/refunds/{id}/evidence` | File > 5MB | `413 Payload Too Large` | `type: "urn:problem:payload-too-large"`<br>`detail: "File size exceeds maximum allowed limit of 5.0 MB"` |
 | **Validation Error** | `POST /v1/refunds` | `{"order_id": "ord-1001"}` | `422 Unprocessable Entity` | `type: "urn:problem:validation-error"`<br>`detail: "Validation failed for request parameters"` |
+
+---
+
+### TC-29: Self-Hosted Langfuse Multi-Agent Observability & Trace Inspection
+- **Primary Interface**: Langfuse Web Dashboard (`http://localhost:3000`)
+- **Secondary Endpoint**: PostgreSQL traces table (`langfuse` DB) / Langfuse API
+- **Goal**: Confirm that multi-agent LangGraph workflow executions automatically emit end-to-end telemetry traces to the local self-hosted Langfuse server, capturing agent decisions, tool invocations, token counts, and execution latencies tagged with the refund session ID.
+
+#### Primary Web Dashboard Steps
+1. **Launch Self-Hosted Langfuse Server**:
+   - Ensure the local Langfuse Docker stack is running:
+     ```bash
+     docker compose -f docker-compose.langfuse.yml up -d
+     ```
+2. **Execute a Workflow in the Web UI**:
+   - In the React Web UI (`http://localhost:5173`), submit a refund request (e.g. `ORD-1007` clear-cut return from TC-02 or `ORD-1005` late delivery from TC-05).
+   - Note the generated `refund_id` (e.g. `ref_...`).
+3. **Open Langfuse Dashboard**:
+   - In your browser, navigate to the Langfuse Web UI at **`http://localhost:3000`**.
+   - In the sidebar navigation, click **Traces**.
+4. **Locate the Trace by Session ID**:
+   - In the Traces list, locate the trace where **Session ID** matches the `refund_id` (e.g. `ref_...`) and **User ID** matches `customer-<refund_id>`.
+   - Confirm that the trace tags include `["refund-request-processor", "multi-agent", "refund-workflow"]`.
+5. **Inspect Hierarchical Agent Spans & Tool Calls**:
+   - Click the trace row to open the execution tree:
+     - **Root Span**: `LangGraph` workflow execution.
+     - **Classifier Agent Span**: Request categorization, intent classification, and confidence scoring.
+     - **Policy Checker Span**: Policy evaluation rules and external verification tool calls (e.g. `query_carrier_tracking` or `query_payment_transaction` with input arguments and outputs).
+     - **Decision Agent Span**: Final determination synthesis (`auto_approve`, `deny`, `escalate`, or `awaiting_clarification`).
+     - **Notifier Agent Span**: Approval or denial email formatting with RMA code generation.
+   - Inspect step-level metrics: verify model name (e.g. `us.amazon.nova-2-lite-v1:0`), latency in milliseconds, and token usage counts.
+
+#### Secondary Database / CLI Verification Reference
+Query the Postgres database directly inside the container to confirm trace persistence:
+```bash
+docker exec refund-request-processor-db-1 psql -U postgres -d langfuse -c "SELECT id, name, user_id, session_id, timestamp FROM traces ORDER BY timestamp DESC LIMIT 5;"
+```
+Expected output confirms recent traces recorded with name `LangGraph`, matching `session_id`, and active timestamp.
