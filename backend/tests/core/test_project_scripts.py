@@ -31,6 +31,9 @@ def test_makefile_targets():
         "generate-types",
         "build",
         "clean",
+        "langfuse",
+        "langfuse-stop",
+        "langfuse-logs",
     ]
 
     for target in expected_targets:
@@ -48,6 +51,7 @@ def test_start_ps1_modes():
         "all",
         "backend",
         "frontend",
+        "langfuse",
         "setup",
         "seed",
         "test",
@@ -72,7 +76,7 @@ def test_start_ps1_modes():
         assert f'"{mode}"' in validate_set_str, f"start.ps1 ValidateSet missing mode '{mode}'"
 
     # Execution blocks
-    for mode in ["setup", "seed", "test", "test-aws", "test-e2e", "typecheck", "generate-types", "build", "stop"]:
+    for mode in ["setup", "seed", "test", "test-aws", "test-e2e", "typecheck", "generate-types", "build", "stop", "langfuse"]:
         assert f'$Mode -eq "{mode}"' in content or f'$Mode -eq \'{mode}\'' in content, (
             f"start.ps1 missing execution handler for mode: '{mode}'"
         )

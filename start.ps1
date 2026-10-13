@@ -7,7 +7,7 @@
     Supports running all services, individual services, tests, seeding, and setup.
 
 .PARAMETER Mode
-    Execution mode: 'all' (default), 'backend', 'frontend', 'setup', 'seed', 'test', 'test-backend', 'test-frontend', 'build', 'help'.
+    Execution mode: 'all' (default), 'backend', 'frontend', 'langfuse', 'setup', 'seed', 'test', 'test-backend', 'test-frontend', 'build', 'help'.
 
 .PARAMETER HostAddress
     Host IP address to bind services to. Default: 127.0.0.1.
@@ -44,7 +44,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("all", "backend", "frontend", "setup", "seed", "test", "test-backend", "test-offline", "test-aws", "test-frontend", "test-e2e", "typecheck", "generate-types", "build", "stop", "help")]
+    [ValidateSet("all", "backend", "frontend", "langfuse", "setup", "seed", "test", "test-backend", "test-offline", "test-aws", "test-frontend", "test-e2e", "typecheck", "generate-types", "build", "stop", "help")]
     [string]$Mode = "all",
 
     [Parameter()]
@@ -160,6 +160,104 @@ function Ensure-PortClean([int]$Port, [string]$ServiceName) {
     return $true
 }
 
+# Ensure Docker daemon is running and launch local Langfuse stack
+function Start-DockerAndLangfuse([switch]$VerboseOutput) {
+    $dockerCmd = Get-Command "docker" -ErrorAction SilentlyContinue
+    if (-not $dockerCmd) {
+        if ($VerboseOutput) {
+            Write-Host " [WARN] 'docker' command was not found in PATH." -ForegroundColor Yellow
+            Write-Host "        Install Docker Desktop to enable local Langfuse tracing." -ForegroundColor Yellow
+        }
+        return $false
+    }
+
+    $dockerRunning = $false
+    try {
+        $version = & docker info --format "{{.ServerVersion}}" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $version) {
+            $dockerRunning = $true
+        }
+    } catch {}
+
+    if (-not $dockerRunning) {
+        Write-Host " [DOCKER] Docker daemon is not running. Attempting to start Docker Desktop..." -ForegroundColor Cyan
+
+        $dockerDesktopPaths = @(
+            "C:\Program Files\Docker\Docker\resources\com.docker.backend.exe",
+            "C:\Program Files\Docker\Docker\Docker Desktop.exe",
+            "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe"
+        )
+        $started = $false
+        foreach ($ddPath in $dockerDesktopPaths) {
+            if (Test-Path $ddPath) {
+                try {
+                    Start-Process $ddPath -WindowStyle Hidden -ErrorAction SilentlyContinue
+                    $started = $true
+                    break
+                } catch {}
+            }
+        }
+
+        if ($started) {
+            Write-Host "          Waiting for Docker daemon to initialize..." -ForegroundColor Yellow
+            $retries = 15
+            while ($retries -gt 0 -and -not $dockerRunning) {
+                Start-Sleep -Seconds 2
+                try {
+                    $version = & docker info --format "{{.ServerVersion}}" 2>$null
+                    if ($LASTEXITCODE -eq 0 -and $version) {
+                        $dockerRunning = $true
+                        break
+                    }
+                } catch {}
+                $retries--
+            }
+        }
+    }
+
+    if (-not $dockerRunning) {
+        Write-Host " [WARN] Docker daemon could not be reached. Proceeding without local Langfuse tracing." -ForegroundColor Yellow
+        return $false
+    }
+
+    $composeFile = Join-Path $RootDir "docker-compose.langfuse.yml"
+    if (-not (Test-Path $composeFile)) {
+        Write-Host " [WARN] docker-compose.langfuse.yml not found at $composeFile" -ForegroundColor Yellow
+        return $false
+    }
+
+    Write-Host " [LANGFUSE] Starting local Langfuse stack via Docker Compose..." -ForegroundColor Cyan
+    try {
+        & docker compose -f $composeFile up -d 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host " [WARN] 'docker compose up -d' exited with non-zero status. Proceeding..." -ForegroundColor Yellow
+            return $false
+        }
+    } catch {
+        Write-Host " [WARN] Failed to execute docker compose: $($_.Exception.Message)" -ForegroundColor Yellow
+        return $false
+    }
+
+    $langfuseReady = $false
+    $retries = 8
+    while ($retries -gt 0 -and -not $langfuseReady) {
+        $langfuseReady = Test-HttpHealthy "http://localhost:3000" 2
+        if ($langfuseReady) { break }
+        Start-Sleep -Seconds 1
+        $retries--
+    }
+
+    if ($langfuseReady) {
+        Write-Host " [LANGFUSE] Langfuse dashboard live at http://localhost:3000" -ForegroundColor Green
+        Write-Host "            Traces URL: http://localhost:3000/project/cmv4ipiu40006yehlz76ztpb1/traces" -ForegroundColor Green
+        Write-Host "            Credentials: admin@example.com / Password123!456" -ForegroundColor DarkGray
+        return $true
+    } else {
+        Write-Host " [LANGFUSE] Containers started; Langfuse web service initializing in background." -ForegroundColor Yellow
+        return $true
+    }
+}
+
 # Display Help
 if ($Mode -eq "help") {
     Write-Host ""
@@ -171,10 +269,11 @@ if ($Mode -eq "help") {
     Write-Host "  .\start.ps1 [-Mode <mode>] [-HostAddress <ip>] [-BackendPort <port>] [-FrontendPort <port>] [-Restart] [-NewWindows] [-NoBrowser]"
     Write-Host ""
     Write-Host "Available Modes:" -ForegroundColor Yellow
-    Write-Host "  all            (Default) Launch both FastAPI backend and Vite frontend" -ForegroundColor Green
+    Write-Host "  all            (Default) Launch Docker + Langfuse, FastAPI backend, and Vite frontend" -ForegroundColor Green
     Write-Host "  backend        Run only the FastAPI backend server (port 8000)" -ForegroundColor Green
     Write-Host "  frontend       Run only the Vite frontend dev server (port 5173)" -ForegroundColor Green
-    Write-Host "  stop           Stop any active backend or frontend processes" -ForegroundColor Green
+    Write-Host "  langfuse       Start Docker and local Langfuse tracing stack (port 3000)" -ForegroundColor Green
+    Write-Host "  stop           Stop active backend, frontend, and Langfuse Docker containers" -ForegroundColor Green
     Write-Host "  setup          Install uv/python deps, npm packages, and seed DynamoDB" -ForegroundColor Green
     Write-Host "  seed           Seed mock order records into DynamoDB" -ForegroundColor Green
     Write-Host "  test           Run all offline backend and frontend tests" -ForegroundColor Green
@@ -381,6 +480,27 @@ if ($Mode -eq "build") {
     exit 0
 }
 
+# Mode: Langfuse Only
+if ($Mode -eq "langfuse") {
+    Write-Host "=================================================================" -ForegroundColor Cyan
+    Write-Host "               STARTING DOCKER & LOCAL LANGFUSE                  " -ForegroundColor Cyan
+    Write-Host "=================================================================" -ForegroundColor Cyan
+    $success = Start-DockerAndLangfuse -VerboseOutput
+    if ($success) {
+        Write-Host "`n[SUCCESS] Langfuse is running." -ForegroundColor Green
+        Write-Host "  Dashboard:   http://localhost:3000" -ForegroundColor Green
+        Write-Host "  Traces:      http://localhost:3000/project/cmv4ipiu40006yehlz76ztpb1/traces" -ForegroundColor Green
+        Write-Host "  Credentials: admin@example.com / Password123!456`n" -ForegroundColor Green
+        if (-not $NoBrowser) {
+            Start-Process "http://localhost:3000/project/cmv4ipiu40006yehlz76ztpb1/traces" -ErrorAction SilentlyContinue
+        }
+    } else {
+        Write-Host "`n[FAIL] Could not start Docker and Langfuse." -ForegroundColor Red
+        exit 1
+    }
+    exit 0
+}
+
 # Mode: Stop
 if ($Mode -eq "stop") {
     Write-Host "=================================================================" -ForegroundColor Cyan
@@ -403,6 +523,22 @@ if ($Mode -eq "stop") {
         Write-Host "  Frontend stopped." -ForegroundColor Green
     } else {
         Write-Host "  No active process on frontend port $FrontendPort." -ForegroundColor DarkGray
+    }
+
+    # Stop Langfuse Docker containers if running
+    $dockerCmd = Get-Command "docker" -ErrorAction SilentlyContinue
+    if ($dockerCmd) {
+        $composeFile = Join-Path $RootDir "docker-compose.langfuse.yml"
+        if (Test-Path $composeFile) {
+            try {
+                $version = & docker info --format "{{.ServerVersion}}" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $version) {
+                    Write-Host "Stopping Langfuse Docker containers..." -ForegroundColor Yellow
+                    & docker compose -f $composeFile stop 2>$null
+                    Write-Host "  Langfuse containers stopped." -ForegroundColor Green
+                }
+            } catch {}
+        }
     }
 
     Write-Host "[SUCCESS] Cleanup complete." -ForegroundColor Green
@@ -499,6 +635,7 @@ if ($Mode -eq "all") {
         Write-Host "  Backend API:   http://$HostAddress`:$BackendPort (PID: $($backendOwner.ProcessId))" -ForegroundColor Green
         Write-Host "  API Docs:      http://$HostAddress`:$BackendPort/docs" -ForegroundColor Green
         Write-Host "  Frontend UI:   http://$HostAddress`:$FrontendPort (PID: $($frontendOwner.ProcessId))" -ForegroundColor Green
+        Write-Host "  Langfuse:      http://localhost:3000 (Traces & Observability)" -ForegroundColor Green
         Write-Host "=================================================================" -ForegroundColor Cyan
         Write-Host "Tip: Run '.\start.ps1 -Restart' to restart or '.\start.ps1 -Mode stop' to stop them.`n" -ForegroundColor Yellow
 
@@ -507,6 +644,9 @@ if ($Mode -eq "all") {
         }
         exit 0
     }
+
+    # Ensure Docker daemon is running and start local Langfuse stack
+    Start-DockerAndLangfuse
 
     if ($backendOwner) {
         Ensure-PortClean -Port $BackendPort -ServiceName "Backend API"
@@ -521,6 +661,7 @@ if ($Mode -eq "all") {
     Write-Host "  Backend API:   http://$HostAddress`:$BackendPort" -ForegroundColor Green
     Write-Host "  API Docs:      http://$HostAddress`:$BackendPort/docs" -ForegroundColor Green
     Write-Host "  Frontend UI:   http://$HostAddress`:$FrontendPort" -ForegroundColor Green
+    Write-Host "  Langfuse:      http://localhost:3000 (Traces & Observability)" -ForegroundColor Green
     Write-Host "=================================================================" -ForegroundColor Cyan
 
     if ($NewWindows) {

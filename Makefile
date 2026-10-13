@@ -1,4 +1,4 @@
-.PHONY: help install setup dev backend frontend seed test test-offline test-aws test-frontend test-e2e typecheck build clean generate-types
+.PHONY: help install setup dev backend frontend seed test test-offline test-aws test-frontend test-e2e typecheck build clean generate-types langfuse langfuse-stop langfuse-logs
 
 .DEFAULT_GOAL := help
 
@@ -18,10 +18,19 @@ backend: ## Start FastAPI backend server with auto-reload (http://127.0.0.1:8000
 frontend: ## Start Vite frontend development server (http://127.0.0.1:5173)
 	cd frontend && npm run dev
 
-dev: ## Instructions to run both backend and frontend concurrently
+langfuse: ## Start local Langfuse tracing server and PostgreSQL via Docker Compose (http://localhost:3000)
+	docker compose -f docker-compose.langfuse.yml up -d
+
+langfuse-stop: ## Stop local Langfuse tracing server and PostgreSQL containers
+	docker compose -f docker-compose.langfuse.yml stop
+
+langfuse-logs: ## Follow logs of local Langfuse and PostgreSQL containers
+	docker compose -f docker-compose.langfuse.yml logs -f
+
+dev: ## Instructions to run backend, frontend, and Langfuse concurrently
 	@echo "Starting development environment:"
-	@echo "  Option 1 (PowerShell): .\\start.ps1"
-	@echo "  Option 2 (Terminals):  run 'make backend' in Terminal 1 and 'make frontend' in Terminal 2"
+	@echo "  Option 1 (PowerShell): .\\start.ps1 (automatically starts Docker, Langfuse, Backend, and Frontend)"
+	@echo "  Option 2 (Make):       make langfuse && make backend (Terminal 1) && make frontend (Terminal 2)"
 
 stop: ## Stop running services (PowerShell: .\\start.ps1 -Mode stop)
 	@pwsh -File .\start.ps1 -Mode stop
