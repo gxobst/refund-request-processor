@@ -24,9 +24,15 @@ This guide provides end-to-end test scenarios designed to verify all capabilitie
    cd frontend
    npm run dev
    ```
-4. **Open Your Browser**:
+4. **Start Self-Hosted Langfuse Server (Optional for Live Multi-Agent Tracing)**:
+   Launch the local Langfuse tracing service (PostgreSQL + Langfuse Web UI) via Docker Compose:
+   ```bash
+   docker compose -f docker-compose.langfuse.yml up -d
+   ```
+5. **Open Your Browser**:
    Navigate to:
-   - **Web Application (Primary Testing Surface)**: `http://localhost:5173`
+   - **Web Application (Primary Testing Surface)**: `http://localhost:5173` (or port assigned by Vite)
+   - **Langfuse Tracing Dashboard (Optional)**: `http://localhost:3000`
    - **Swagger UI (Secondary Reference)**: `http://127.0.0.1:8000/docs`
    - **ReDoc (Secondary Reference)**: `http://127.0.0.1:8000/redoc`
    - **OpenAPI 3.1.0 Specification**: `http://127.0.0.1:8000/openapi.json` or `http://127.0.0.1:8000/openapi.yaml`
