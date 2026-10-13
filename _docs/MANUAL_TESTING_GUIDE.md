@@ -1061,9 +1061,12 @@ curl -N "http://127.0.0.1:8000/v1/refunds/events"
 2. **Execute a Workflow in the Web UI**:
    - In the React Web UI (`http://localhost:5173`), submit a refund request (e.g. `ORD-1007` clear-cut return from TC-02 or `ORD-1005` late delivery from TC-05).
    - Note the generated `refund_id` (e.g. `ref_...`).
-3. **Open Langfuse Dashboard**:
-   - In your browser, navigate to the Langfuse Web UI at **`http://localhost:3000`**.
-   - In the sidebar navigation, click **Traces**.
+3. **Open Langfuse Dashboard & Sign In**:
+   - In your browser, navigate to the Langfuse Web UI at **`http://localhost:3000`** (or direct URL `http://localhost:3000/project/cmv4ipiu40006yehlz76ztpb1/traces`).
+   - If prompted for login credentials, sign in with the local admin account:
+     - **Email**: `admin@example.com`
+     - **Password**: `Password123!456`
+   - Select project **`refund-processor`** and click **Traces** in the left sidebar.
 4. **Locate the Trace by Session ID**:
    - In the Traces list, locate the trace where **Session ID** matches the `refund_id` (e.g. `ref_...`) and **User ID** matches `customer-<refund_id>`.
    - Confirm that the trace tags include `["refund-request-processor", "multi-agent", "refund-workflow"]`.
